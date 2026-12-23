@@ -2,6 +2,7 @@ package nebulaserver;
 
 import nebulaserver.bootstrap.FirstRunSetup;
 import nebulaserver.bootstrap.ServerConfig;
+import nebulaserver.network.GameData;
 import nebulaserver.network.StatusServer;
 
 import java.io.IOException;
@@ -24,7 +25,16 @@ public final class Main {
         configureLogging(root.resolve("logs/latest.log"));
 
         ServerConfig config = ServerConfig.load(root.resolve("server.properties"));
-        StatusServer server = new StatusServer(config);
+        if (config.onlineMode()) {
+            throw new IOException("online-mode=true is not supported until milestone 3");
+        }
+        Path dataDirectory = root.resolve("data");
+        String missingData = GameData.missingFiles(dataDirectory);
+        GameData gameData = missingData == null ? GameData.load(dataDirectory) : null;
+        if (missingData != null) {
+            LOGGER.warning(missingData);
+        }
+        StatusServer server = new StatusServer(config, gameData);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 server.close();
