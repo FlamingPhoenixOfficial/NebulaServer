@@ -13,6 +13,7 @@ import nebulaserver.network.PacketLayoutTest;
 import nebulaserver.network.RegistrySyncDataTest;
 import nebulaserver.network.StartupFailureLoggingTest;
 import nebulaserver.network.VarNumbersTest;
+import nebulaserver.world.FlatWorldTest;
 
 public final class AllTests {
     private AllTests() {
@@ -32,6 +33,7 @@ public final class AllTests {
         PacketLayoutTest.run();
         ChunkDataTest.run();
         RegistrySyncDataTest.run();
+        FlatWorldTest.run();
         StartupFailureLoggingTest.run();
         System.out.println("All tests passed.");
     }

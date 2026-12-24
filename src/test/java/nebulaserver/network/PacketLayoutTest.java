@@ -1,8 +1,10 @@
 package nebulaserver.network;
 
 import nebulaserver.bootstrap.ServerConfig;
+import nebulaserver.world.FlatWorld;
 
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -136,22 +138,91 @@ public final class PacketLayoutTest {
                 assertVarInt(batchStart, 0x0D, "Chunk Batch Start packet ID");
                 assertEmpty(batchStart, "Chunk Batch Start");
 
+                int expectedRadius = 8;
+                int expectedChunkCount = (expectedRadius * 2 + 1) * (expectedRadius * 2 + 1);
                 java.util.Set<Long> chunkCoordinates = new java.util.HashSet<>();
-                for (int index = 0; index < 9; index++) {
-                    DataInputStream chunk = readPacket(input, THRESHOLD);
-                    assertVarInt(chunk, 0x2F, "Level Chunk With Light packet ID");
-                    int chunkX = chunk.readInt();
-                    int chunkZ = chunk.readInt();
+                int chunkCount = 0;
+                while (true) {
+                    DataInputStream next = readPacket(input, THRESHOLD);
+                    int packetId = PacketCodec.readVarInt(next);
+                    if (packetId == 0x0C) {
+                        assertVarInt(next, chunkCount, "Chunk Batch Finished size");
+                        assertEmpty(next, "Chunk Batch Finished");
+                        break;
+                    }
+                    if (packetId != 0x2F) {
+                        throw new AssertionError("Expected chunk packet, got 0x" + Integer.toHexString(packetId));
+                    }
+                    int chunkX = next.readInt();
+                    int chunkZ = next.readInt();
+                    if (chunkX < -expectedRadius || chunkX > expectedRadius
+                            || chunkZ < -expectedRadius || chunkZ > expectedRadius) {
+                        throw new AssertionError("Chunk outside the configured view distance: "
+                                + chunkX + ", " + chunkZ);
+                    }
                     chunkCoordinates.add(((long) chunkX << 32) ^ (chunkZ & 0xFFFFFFFFL));
+                    chunkCount++;
                 }
-                if (chunkCoordinates.size() != 9 || !chunkCoordinates.contains(0L)) {
-                    throw new AssertionError("Spawn chunks did not cover the 3x3 area around (0, 0)");
+                if (chunkCount != expectedChunkCount || chunkCoordinates.size() != expectedChunkCount
+                        || !chunkCoordinates.contains(0L)) {
+                    throw new AssertionError("Spawn chunks did not cover the configured view distance");
                 }
 
-                DataInputStream batchFinished = readPacket(input, THRESHOLD);
-                assertVarInt(batchFinished, 0x0C, "Chunk Batch Finished packet ID");
-                assertVarInt(batchFinished, 9, "Chunk Batch Finished size");
-                assertEmpty(batchFinished, "Chunk Batch Finished");
+                sendUseItemOn(output, 0, 63, 0, 1, 7);
+                assertBlockUpdate(input, 0, 64, 0, FlatWorld.STONE);
+                assertBlockChangedAck(input, 7);
+
+                sendPlayerAction(output, 3, 0, 64, 0, 1, 8);
+                assertBlockUpdate(input, 0, 64, 0, FlatWorld.AIR);
+                assertBlockChangedAck(input, 8);
+
+                sendPlayerAction(output, 0, 1, 63, 1, 1, 9);
+                assertBlockUpdate(input, 1, 63, 1, FlatWorld.AIR);
+                assertBlockChangedAck(input, 9);
+
+                sendMovePlayerPos(output, 20.5, 64.0, 0.5, true);
+                DataInputStream movedCenter = readPacket(input, THRESHOLD);
+                assertVarInt(movedCenter, 0x61, "Moved chunk cache center packet ID");
+                assertVarInt(movedCenter, 1, "Moved chunk cache center x");
+                assertVarInt(movedCenter, 0, "Moved chunk cache center z");
+                assertEmpty(movedCenter, "Moved chunk cache center");
+
+                java.util.Set<Integer> forgottenZ = new java.util.HashSet<>();
+                for (int index = 0; index < 17; index++) {
+                    DataInputStream forgotten = readPacket(input, THRESHOLD);
+                    assertVarInt(forgotten, 0x27, "Forget Level Chunk packet ID");
+                    long packedChunk = forgotten.readLong();
+                    if ((int) packedChunk != -8) {
+                        throw new AssertionError("Forgot a chunk outside the old view edge: " + (int) packedChunk);
+                    }
+                    forgottenZ.add((int) (packedChunk >> 32));
+                    assertEmpty(forgotten, "Forget Level Chunk");
+                }
+                if (forgottenZ.size() != 17) {
+                    throw new AssertionError("Expected 17 forgotten chunks for one old chunk column");
+                }
+
+                DataInputStream movedBatchStart = readPacket(input, THRESHOLD);
+                assertVarInt(movedBatchStart, 0x0D, "Moved chunk batch start packet ID");
+                assertEmpty(movedBatchStart, "Moved chunk batch start");
+                java.util.Set<Integer> loadedZ = new java.util.HashSet<>();
+                for (int index = 0; index < 17; index++) {
+                    DataInputStream chunk = readPacket(input, THRESHOLD);
+                    assertVarInt(chunk, 0x2F, "Moved Level Chunk With Light packet ID");
+                    int chunkX = chunk.readInt();
+                    int chunkZ = chunk.readInt();
+                    if (chunkX != 9) {
+                        throw new AssertionError("New chunk column had unexpected x: " + chunkX);
+                    }
+                    loadedZ.add(chunkZ);
+                }
+                if (loadedZ.size() != 17) {
+                    throw new AssertionError("Expected 17 new chunks for one new chunk column");
+                }
+                DataInputStream movedBatchFinished = readPacket(input, THRESHOLD);
+                assertVarInt(movedBatchFinished, 0x0C, "Moved chunk batch finished packet ID");
+                assertVarInt(movedBatchFinished, 17, "Moved chunk batch finished size");
+                assertEmpty(movedBatchFinished, "Moved chunk batch finished");
             }
             if (running.error().get() != null) {
                 throw running.error().get();
@@ -313,6 +384,62 @@ public final class PacketLayoutTest {
 
     private static UUID readUuid(DataInputStream input, String field) throws IOException {
         return new UUID(input.readLong(), input.readLong());
+    }
+
+    private static void sendUseItemOn(OutputStream output, int blockX, int blockY, int blockZ,
+                                      int direction, int sequence) throws IOException {
+        var packet = LoginTestSupport.packet(0x42);
+        DataOutputStream data = new DataOutputStream(packet);
+        PacketCodec.writeVarInt(packet, 0); // main hand
+        data.writeLong(FlatWorld.packBlockPos(blockX, blockY, blockZ));
+        PacketCodec.writeVarInt(packet, direction);
+        data.writeFloat(0.5f);
+        data.writeFloat(1.0f);
+        data.writeFloat(0.5f);
+        data.writeBoolean(false);
+        data.writeBoolean(false);
+        PacketCodec.writeVarInt(packet, sequence);
+        PacketCodec.writePacket(output, packet.toByteArray(), THRESHOLD);
+    }
+
+    private static void sendPlayerAction(OutputStream output, int action, int blockX, int blockY, int blockZ,
+                                         int direction, int sequence) throws IOException {
+        var packet = LoginTestSupport.packet(0x29);
+        PacketCodec.writeVarInt(packet, action);
+        DataOutputStream data = new DataOutputStream(packet);
+        data.writeLong(FlatWorld.packBlockPos(blockX, blockY, blockZ));
+        data.writeByte(direction);
+        PacketCodec.writeVarInt(packet, sequence);
+        PacketCodec.writePacket(output, packet.toByteArray(), THRESHOLD);
+    }
+
+    private static void sendMovePlayerPos(OutputStream output, double x, double y, double z, boolean onGround)
+            throws IOException {
+        var packet = LoginTestSupport.packet(0x1E);
+        DataOutputStream data = new DataOutputStream(packet);
+        data.writeDouble(x);
+        data.writeDouble(y);
+        data.writeDouble(z);
+        data.writeByte(onGround ? 1 : 0);
+        PacketCodec.writePacket(output, packet.toByteArray(), THRESHOLD);
+    }
+
+    private static void assertBlockUpdate(InputStream input, int x, int y, int z, int state) throws IOException {
+        DataInputStream update = readPacket(input, THRESHOLD);
+        assertVarInt(update, 0x09, "Block Update packet ID");
+        long packed = update.readLong();
+        if (FlatWorld.blockX(packed) != x || FlatWorld.blockY(packed) != y || FlatWorld.blockZ(packed) != z) {
+            throw new AssertionError("Block Update position mismatch");
+        }
+        assertVarInt(update, state, "Block Update state");
+        assertEmpty(update, "Block Update");
+    }
+
+    private static void assertBlockChangedAck(InputStream input, int sequence) throws IOException {
+        DataInputStream ack = readPacket(input, THRESHOLD);
+        assertVarInt(ack, 0x05, "Block Changed Ack packet ID");
+        assertVarInt(ack, sequence, "Block Changed Ack sequence");
+        assertEmpty(ack, "Block Changed Ack");
     }
 
     private static void assertVarInt(DataInputStream input, int expected, String field) throws IOException {

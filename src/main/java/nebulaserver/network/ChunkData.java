@@ -1,5 +1,7 @@
 package nebulaserver.network;
 
+import nebulaserver.world.FlatWorld;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -8,11 +10,13 @@ import java.io.IOException;
  * Builds the initial 26.4.1 chunk packets for the flat spawn area.
  */
 final class ChunkData {
-    static final int VIEW_RADIUS = 1;
     static final int CHUNK_PACKET_ID = 0x2F;
     static final int CHUNK_BATCH_START_PACKET_ID = 0x0D;
     static final int CHUNK_BATCH_FINISHED_PACKET_ID = 0x0C;
     static final int SET_CHUNK_CACHE_CENTER_PACKET_ID = 0x61;
+    static final int FORGET_LEVEL_CHUNK_PACKET_ID = 0x27;
+    static final int BLOCK_UPDATE_PACKET_ID = 0x09;
+    static final int BLOCK_CHANGED_ACK_PACKET_ID = 0x05;
 
     private static final int OVERWORLD_MIN_Y = -64;
     private static final int SECTION_COUNT = 24; // 384 blocks / 16
@@ -47,6 +51,26 @@ final class ChunkData {
     static byte[] chunkBatchFinished(int batchSize) throws IOException {
         ByteArrayOutputStream packet = packet(CHUNK_BATCH_FINISHED_PACKET_ID);
         PacketCodec.writeVarInt(packet, batchSize);
+        return packet.toByteArray();
+    }
+
+    static byte[] forgetChunk(int chunkX, int chunkZ) throws IOException {
+        ByteArrayOutputStream packet = packet(FORGET_LEVEL_CHUNK_PACKET_ID);
+        new DataOutputStream(packet).writeLong(((long) chunkZ << 32) | (chunkX & 0xFFFFFFFFL));
+        return packet.toByteArray();
+    }
+
+    static byte[] blockUpdate(int x, int y, int z, int stateId) throws IOException {
+        ByteArrayOutputStream packet = packet(BLOCK_UPDATE_PACKET_ID);
+        DataOutputStream data = new DataOutputStream(packet);
+        data.writeLong(FlatWorld.packBlockPos(x, y, z));
+        PacketCodec.writeVarInt(packet, stateId);
+        return packet.toByteArray();
+    }
+
+    static byte[] blockChangedAck(int sequence) throws IOException {
+        ByteArrayOutputStream packet = packet(BLOCK_CHANGED_ACK_PACKET_ID);
+        PacketCodec.writeVarInt(packet, sequence);
         return packet.toByteArray();
     }
 
