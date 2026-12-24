@@ -190,7 +190,7 @@ public final class GameData {
                         String path = registryDirectory.relativize(file).toString().replace('\\', '/');
                         String entryPath = path.substring(0, path.length() - ".json".length());
                         String entryId = namespace.getFileName() + ":" + entryPath;
-                        Object value = Json.parse(file);
+                        Object value = RegistrySyncData.transform(registry, Json.parse(file));
                         byte[] nbt = NbtCodec.writeAnonymous(value);
                         if (entries.putIfAbsent(entryId, new RegistryEntry(entryId, nbt)) != null) {
                             throw new IOException("Duplicate registry entry: " + entryId);

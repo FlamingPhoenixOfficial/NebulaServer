@@ -9,6 +9,7 @@ import nebulaserver.network.OfflineLoginTest;
 import nebulaserver.network.OnlineLoginTest;
 import nebulaserver.network.PacketFramingTest;
 import nebulaserver.network.PacketLayoutTest;
+import nebulaserver.network.RegistrySyncDataTest;
 import nebulaserver.network.StartupFailureLoggingTest;
 import nebulaserver.network.VarNumbersTest;
 
@@ -28,6 +29,7 @@ public final class AllTests {
         OfflineLoginTest.run();
         OnlineLoginTest.run();
         PacketLayoutTest.run();
+        RegistrySyncDataTest.run();
         StartupFailureLoggingTest.run();
         System.out.println("All tests passed.");
     }
