@@ -4,6 +4,7 @@ import nebulaserver.bootstrap.DataProvisionerTest;
 import nebulaserver.bootstrap.EulaTest;
 import nebulaserver.bootstrap.FirstRunSetupTest;
 import nebulaserver.bootstrap.ServerConfigTest;
+import nebulaserver.network.ChunkDataTest;
 import nebulaserver.network.GameDataTest;
 import nebulaserver.network.OfflineLoginTest;
 import nebulaserver.network.OnlineLoginTest;
@@ -29,6 +30,7 @@ public final class AllTests {
         OfflineLoginTest.run();
         OnlineLoginTest.run();
         PacketLayoutTest.run();
+        ChunkDataTest.run();
         RegistrySyncDataTest.run();
         StartupFailureLoggingTest.run();
         System.out.println("All tests passed.");

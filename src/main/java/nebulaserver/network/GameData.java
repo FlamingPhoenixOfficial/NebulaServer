@@ -77,11 +77,13 @@ public final class GameData {
     private final List<byte[]> registryPackets;
     private final byte[] tagsPacket;
     private final int overworldDimensionId;
+    private final int plainsBiomeId;
 
-    private GameData(List<byte[]> registryPackets, byte[] tagsPacket, int overworldDimensionId) {
+    private GameData(List<byte[]> registryPackets, byte[] tagsPacket, int overworldDimensionId, int plainsBiomeId) {
         this.registryPackets = List.copyOf(registryPackets);
         this.tagsPacket = tagsPacket;
         this.overworldDimensionId = overworldDimensionId;
+        this.plainsBiomeId = plainsBiomeId;
     }
 
     public static String missingFiles(Path dataDirectory) {
@@ -133,8 +135,10 @@ public final class GameData {
             throw new IOException("Missing generated tags under " + generatedData.resolve("minecraft/tags"));
         }
         int overworldDimensionId = entryIds.get("minecraft:dimension_type").get("minecraft:overworld");
+        int plainsBiomeId = entryIds.getOrDefault("minecraft:worldgen/biome", Map.of())
+                .getOrDefault("minecraft:plains", 0);
         byte[] tagsPacket = encodeTagsPacket(generatedData, entryIds);
-        return new GameData(registryPackets, tagsPacket, overworldDimensionId);
+        return new GameData(registryPackets, tagsPacket, overworldDimensionId, plainsBiomeId);
     }
 
     public List<byte[]> registryPackets() {
@@ -147,6 +151,10 @@ public final class GameData {
 
     public int overworldDimensionId() {
         return overworldDimensionId;
+    }
+
+    public int plainsBiomeId() {
+        return plainsBiomeId;
     }
 
     public static List<String> synchronizedRegistries() {

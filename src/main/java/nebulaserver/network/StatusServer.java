@@ -241,6 +241,7 @@ public final class StatusServer implements AutoCloseable {
         trace.stage = "play start";
         int entityId = nextEntityId.incrementAndGet();
         sendPlayLogin(connection, entityId, profile);
+        sendInitialChunks(connection);
         connection.enterPlay();
         connection.flush();
         trace.stage = "play";
@@ -489,6 +490,19 @@ public final class StatusServer implements AutoCloseable {
         startWaitingForChunks.write(13);
         new DataOutputStream(startWaitingForChunks).writeFloat(0.0f);
         connection.send(startWaitingForChunks.toByteArray());
+    }
+
+    private void sendInitialChunks(ClientConnection connection) throws IOException {
+        connection.send(ChunkData.setChunkCacheCenter(0, 0));
+        connection.send(ChunkData.chunkBatchStart());
+        int batchSize = 0;
+        for (int chunkZ = -ChunkData.VIEW_RADIUS; chunkZ <= ChunkData.VIEW_RADIUS; chunkZ++) {
+            for (int chunkX = -ChunkData.VIEW_RADIUS; chunkX <= ChunkData.VIEW_RADIUS; chunkX++) {
+                connection.send(ChunkData.chunkPacket(chunkX, chunkZ, gameData.plainsBiomeId()));
+                batchSize++;
+            }
+        }
+        connection.send(ChunkData.chunkBatchFinished(batchSize));
     }
 
     private static void handlePlay(ClientConnection connection) throws IOException {
