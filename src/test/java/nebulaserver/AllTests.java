@@ -6,6 +6,7 @@ import nebulaserver.bootstrap.FirstRunSetupTest;
 import nebulaserver.bootstrap.ServerConfigTest;
 import nebulaserver.network.ChunkDataTest;
 import nebulaserver.network.GameDataTest;
+import nebulaserver.network.MultiplayerTest;
 import nebulaserver.network.OfflineLoginTest;
 import nebulaserver.network.OnlineLoginTest;
 import nebulaserver.network.PacketFramingTest;
@@ -31,6 +32,7 @@ public final class AllTests {
         OfflineLoginTest.run();
         OnlineLoginTest.run();
         PacketLayoutTest.run();
+        MultiplayerTest.run();
         ChunkDataTest.run();
         RegistrySyncDataTest.run();
         FlatWorldTest.run();

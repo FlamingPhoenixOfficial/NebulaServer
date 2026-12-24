@@ -1,6 +1,7 @@
 package nebulaserver.network;
 
 import nebulaserver.bootstrap.ServerConfig;
+import nebulaserver.nbt.NbtCodec;
 import nebulaserver.world.FlatWorld;
 
 import java.io.DataInputStream;
@@ -167,6 +168,25 @@ public final class PacketLayoutTest {
                         || !chunkCoordinates.contains(0L)) {
                     throw new AssertionError("Spawn chunks did not cover the configured view distance");
                 }
+
+                DataInputStream playerInfo = readPacket(input, THRESHOLD);
+                assertVarInt(playerInfo, 0x48, "Player Info Update packet ID");
+                assertByte(playerInfo, 0xFF, "Player Info Update actions");
+                assertVarInt(playerInfo, 1, "Player Info Update entry count");
+                if (!expectedId.equals(readUuid(playerInfo, "Player Info Update id"))) {
+                    throw new AssertionError("Player Info Update id mismatch");
+                }
+                assertString(playerInfo, username, "Player Info Update name");
+                assertVarInt(playerInfo, 0, "Player Info Update property count");
+                assertBoolean(playerInfo, false, "Player Info Update chat session");
+                assertVarInt(playerInfo, 0, "Player Info Update game mode");
+                assertBoolean(playerInfo, true, "Player Info Update listed");
+                assertVarInt(playerInfo, 0, "Player Info Update latency");
+                assertBoolean(playerInfo, false, "Player Info Update display name");
+                assertVarInt(playerInfo, 0, "Player Info Update list order");
+                assertBoolean(playerInfo, true, "Player Info Update hat");
+                assertEmpty(playerInfo, "Player Info Update");
+                assertSystemChat(input, username + " joined the game");
 
                 sendUseItemOn(output, 0, 63, 0, 1, 7);
                 assertBlockUpdate(input, 0, 64, 0, FlatWorld.STONE);
@@ -422,6 +442,19 @@ public final class PacketLayoutTest {
         data.writeDouble(z);
         data.writeByte(onGround ? 1 : 0);
         PacketCodec.writePacket(output, packet.toByteArray(), THRESHOLD);
+    }
+
+    private static void assertSystemChat(InputStream input, String expectedText) throws IOException {
+        DataInputStream chat = readPacket(input, THRESHOLD);
+        assertVarInt(chat, 0x7D, "System Chat packet ID");
+        byte[] content = chat.readAllBytes();
+        if (content.length == 0 || content[content.length - 1] != 0) {
+            throw new AssertionError("System Chat should not be an overlay message");
+        }
+        Object decoded = NbtCodec.readAnonymous(java.util.Arrays.copyOf(content, content.length - 1));
+        if (!(decoded instanceof java.util.Map<?, ?> map) || !expectedText.equals(map.get("text"))) {
+            throw new AssertionError("System Chat text mismatch: " + decoded);
+        }
     }
 
     private static void assertBlockUpdate(InputStream input, int x, int y, int z, int state) throws IOException {

@@ -39,7 +39,8 @@ final class LoginTestSupport {
     static void writeGameData(Path root) throws IOException {
         Files.createDirectories(root.resolve("reports"));
         Files.writeString(root.resolve("reports/registries.json"), """
-                {"minecraft:block":{"entries":{"minecraft:air":{"protocol_id":0}}}}
+                {"minecraft:block":{"entries":{"minecraft:air":{"protocol_id":0}}},
+                 "minecraft:entity_type":{"entries":{"minecraft:player":{"protocol_id":161}}}}
                 """);
         for (String registry : GameData.synchronizedRegistries()) {
             String[] identifier = registry.split(":", 2);

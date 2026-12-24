@@ -25,6 +25,7 @@ import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,6 +52,7 @@ public final class StatusServer implements AutoCloseable {
     private final AtomicInteger nextEntityId = new AtomicInteger();
     private final FlatWorld world = new FlatWorld();
     private final Set<PlaySession> playSessions = ConcurrentHashMap.newKeySet();
+    private final Object socialLock = new Object();
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile boolean running = true;
 
@@ -245,7 +247,7 @@ public final class StatusServer implements AutoCloseable {
         awaitConfigurationAcknowledgement(connection);
         trace.stage = "play start";
         int entityId = nextEntityId.incrementAndGet();
-        PlaySession session = new PlaySession(this, connection, gameData, config, world);
+        PlaySession session = new PlaySession(this, connection, gameData, config, world, entityId, profile);
         sendPlayLogin(connection, entityId, profile);
         session.sendInitialChunks();
         connection.enterPlay();
@@ -263,13 +265,97 @@ public final class StatusServer implements AutoCloseable {
         }
         LOGGER.info(() -> "User " + profile.name() + " logged in with UUID " + profile.id()
                 + (config.onlineMode() ? " (online mode)" : " (offline mode)"));
-        playSessions.add(session);
+        boolean joined = false;
         try {
+            synchronized (socialLock) {
+                playSessions.add(session);
+                joined = true;
+                announceJoin(session);
+            }
             session.handlePlay();
         } finally {
-            playSessions.remove(session);
+            if (joined) {
+                synchronized (socialLock) {
+                    playSessions.remove(session);
+                    try {
+                        announceLeave(session);
+                    } catch (IOException exception) {
+                        LOGGER.log(Level.FINE, "Could not announce player leave", exception);
+                    }
+                }
+            }
             onlinePlayers.decrementAndGet();
         }
+    }
+
+    private void announceJoin(PlaySession joining) throws IOException {
+        List<PlaySession> sessions = List.copyOf(playSessions);
+        List<PlayPackets.PlayerListEntry> entries = new ArrayList<>();
+        for (PlaySession session : sessions) {
+            entries.add(playerListEntry(session));
+        }
+        joining.sendPacket(PlayPackets.playerInfoUpdate(entries));
+
+        for (PlaySession existing : sessions) {
+            if (existing == joining) {
+                continue;
+            }
+            try {
+                existing.sendPacket(PlayPackets.playerInfoUpdate(List.of(playerListEntry(joining))));
+                existing.sendPacket(playerEntityPacket(joining));
+            } catch (IOException exception) {
+                closeQuietly(existing);
+            }
+        }
+        for (PlaySession existing : sessions) {
+            if (existing == joining) {
+                continue;
+            }
+            joining.sendPacket(playerEntityPacket(existing));
+        }
+
+        byte[] joinMessage = PlayPackets.systemChat(joining.profile().name() + " joined the game");
+        joining.sendPacket(joinMessage);
+        for (PlaySession existing : sessions) {
+            if (existing == joining) {
+                continue;
+            }
+            try {
+                existing.sendPacket(joinMessage);
+            } catch (IOException exception) {
+                closeQuietly(existing);
+            }
+        }
+    }
+
+    private void announceLeave(PlaySession leaving) throws IOException {
+        List<PlaySession> remaining = List.copyOf(playSessions);
+        if (remaining.isEmpty()) {
+            return;
+        }
+        byte[] removeEntity = PlayPackets.removeEntities(leaving.entityId());
+        byte[] removeInfo = PlayPackets.playerInfoRemove(leaving.profile().id());
+        byte[] leaveMessage = PlayPackets.systemChat(leaving.profile().name() + " left the game");
+        for (PlaySession session : remaining) {
+            try {
+                session.sendPacket(removeEntity);
+                session.sendPacket(removeInfo);
+                session.sendPacket(leaveMessage);
+            } catch (IOException exception) {
+                closeQuietly(session);
+            }
+        }
+    }
+
+    private static PlayPackets.PlayerListEntry playerListEntry(PlaySession session) {
+        GameProfile profile = session.profile();
+        return new PlayPackets.PlayerListEntry(profile.id(), profile.name(), profile.properties());
+    }
+
+    private byte[] playerEntityPacket(PlaySession session) throws IOException {
+        PlaySession.PlayerSnapshot state = session.snapshot();
+        return PlayPackets.addPlayerEntity(session.entityId(), session.profile().id(),
+                state.x(), state.y(), state.z(), state.yaw(), state.pitch(), gameData.playerEntityTypeId());
     }
 
     private GameProfile onlineLogin(ClientConnection connection, String username, SessionTrace trace)
@@ -498,6 +584,46 @@ public final class StatusServer implements AutoCloseable {
         startWaitingForChunks.write(13);
         new DataOutputStream(startWaitingForChunks).writeFloat(0.0f);
         connection.send(startWaitingForChunks.toByteArray());
+    }
+
+    void broadcastChat(String text) {
+        byte[] packet;
+        try {
+            packet = PlayPackets.systemChat(text);
+        } catch (IOException exception) {
+            LOGGER.log(Level.FINE, "Could not build chat message", exception);
+            return;
+        }
+        for (PlaySession session : playSessions) {
+            try {
+                session.sendPacket(packet);
+            } catch (IOException exception) {
+                closeQuietly(session);
+            }
+        }
+    }
+
+    void broadcastEntityMove(PlaySession mover, byte[]... packets) {
+        for (PlaySession session : playSessions) {
+            if (session == mover) {
+                continue;
+            }
+            try {
+                for (byte[] packet : packets) {
+                    session.sendPacket(packet);
+                }
+            } catch (IOException exception) {
+                closeQuietly(session);
+            }
+        }
+    }
+
+    private static void closeQuietly(PlaySession session) {
+        try {
+            session.close();
+        } catch (IOException ignored) {
+            // The connection is already failing.
+        }
     }
 
     void broadcastBlockUpdate(int x, int y, int z, int stateId) throws IOException {
