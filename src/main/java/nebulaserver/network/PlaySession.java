@@ -116,7 +116,20 @@ final class PlaySession {
                     if (teleportId < 0) {
                         throw new IOException("Teleport id must not be negative");
                     }
+                    if (input.available() != 32) {
+                        throw new IOException("Invalid accept teleportation packet");
+                    }
+                    double newX = input.readDouble();
+                    double newY = input.readDouble();
+                    double newZ = input.readDouble();
+                    float newYaw = input.readFloat();
+                    float newPitch = input.readFloat();
+                    validatePosition(newX, newY, newZ);
+                    validateRotation(newYaw, newPitch);
                     requireEmpty(input, "Accept Teleportation");
+                    yaw = newYaw;
+                    pitch = newPitch;
+                    movePlayer(newX, newY, newZ);
                 }
                 case SERVERBOUND_CHAT -> handleChat(input);
                 case SERVERBOUND_CHUNK_BATCH_RECEIVED -> {
