@@ -190,6 +190,7 @@ public final class MultiplayerTest {
             if (gameData.playerEntityTypeId() != 161) {
                 throw new AssertionError("Fixture player entity type id mismatch");
             }
+            sendAcceptTeleportation(0, 0.5, 64.0, 0.5, 0.0f, 0.0f);
         }
 
         private List<PlayerListEntry> readPlayerList(int expectedCount) throws IOException {
@@ -304,6 +305,19 @@ public final class MultiplayerTest {
                 throw new AssertionError("Player Info Remove UUID mismatch: " + actual);
             }
             assertEmpty(input, "Player Info Remove");
+        }
+
+        private void sendAcceptTeleportation(int teleportId, double x, double y, double z,
+                                             float yaw, float pitch) throws IOException {
+            ByteArrayOutputStream packet = LoginTestSupport.packet(0x00);
+            PacketCodec.writeVarInt(packet, teleportId);
+            DataOutputStream data = new DataOutputStream(packet);
+            data.writeDouble(x);
+            data.writeDouble(y);
+            data.writeDouble(z);
+            data.writeFloat(yaw);
+            data.writeFloat(pitch);
+            PacketCodec.writePacket(output, packet.toByteArray(), THRESHOLD);
         }
 
         private void sendMovePlayerPosRot(double x, double y, double z, float yaw, float pitch,
