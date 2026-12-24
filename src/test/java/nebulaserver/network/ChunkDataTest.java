@@ -1,5 +1,7 @@
 package nebulaserver.network;
 
+import nebulaserver.world.FlatWorld;
+
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -13,6 +15,7 @@ public final class ChunkDataTest {
     public static void run() throws IOException {
         verifyBatchPackets();
         verifyChunkPacket();
+        verifyBlockAndChunkUpdatePackets();
     }
 
     private static void verifyBatchPackets() throws IOException {
@@ -112,6 +115,29 @@ public final class ChunkDataTest {
         }
         assertInt(PacketCodec.readVarInt(packet), 0, "block light array count");
         assertEmpty(packet, "Level Chunk With Light");
+    }
+
+    private static void verifyBlockAndChunkUpdatePackets() throws IOException {
+        DataInputStream update = packetInput(ChunkData.blockUpdate(-12, 63, 34, 1));
+        assertVarInt(update, 0x09, "Block Update packet ID");
+        long packed = update.readLong();
+        assertInt(FlatWorld.blockX(packed), -12, "block update x");
+        assertInt(FlatWorld.blockY(packed), 63, "block update y");
+        assertInt(FlatWorld.blockZ(packed), 34, "block update z");
+        assertVarInt(update, 1, "block update state");
+        assertEmpty(update, "Block Update");
+
+        DataInputStream forget = packetInput(ChunkData.forgetChunk(-3, 5));
+        assertVarInt(forget, 0x27, "Forget Level Chunk packet ID");
+        long chunk = forget.readLong();
+        assertInt((int) chunk, -3, "forget chunk x");
+        assertInt((int) (chunk >> 32), 5, "forget chunk z");
+        assertEmpty(forget, "Forget Level Chunk");
+
+        DataInputStream ack = packetInput(ChunkData.blockChangedAck(42));
+        assertVarInt(ack, 0x05, "Block Changed Ack packet ID");
+        assertVarInt(ack, 42, "block changed sequence");
+        assertEmpty(ack, "Block Changed Ack");
     }
 
     private static int skyLight(byte[] light, int x, int y, int z) {

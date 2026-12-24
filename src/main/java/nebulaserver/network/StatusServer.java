@@ -2,6 +2,7 @@ package nebulaserver.network;
 
 import nebulaserver.bootstrap.ServerConfig;
 import nebulaserver.nbt.NbtCodec;
+import nebulaserver.world.FlatWorld;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -26,7 +27,9 @@ import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -46,6 +49,8 @@ public final class StatusServer implements AutoCloseable {
     private final ServerSocket listener = new ServerSocket();
     private final AtomicInteger onlinePlayers = new AtomicInteger();
     private final AtomicInteger nextEntityId = new AtomicInteger();
+    private final FlatWorld world = new FlatWorld();
+    private final Set<PlaySession> playSessions = ConcurrentHashMap.newKeySet();
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile boolean running = true;
 
@@ -240,8 +245,9 @@ public final class StatusServer implements AutoCloseable {
         awaitConfigurationAcknowledgement(connection);
         trace.stage = "play start";
         int entityId = nextEntityId.incrementAndGet();
+        PlaySession session = new PlaySession(this, connection, gameData, config, world);
         sendPlayLogin(connection, entityId, profile);
-        sendInitialChunks(connection);
+        session.sendInitialChunks();
         connection.enterPlay();
         connection.flush();
         trace.stage = "play";
@@ -257,9 +263,11 @@ public final class StatusServer implements AutoCloseable {
         }
         LOGGER.info(() -> "User " + profile.name() + " logged in with UUID " + profile.id()
                 + (config.onlineMode() ? " (online mode)" : " (offline mode)"));
+        playSessions.add(session);
         try {
-            handlePlay(connection);
+            session.handlePlay();
         } finally {
+            playSessions.remove(session);
             onlinePlayers.decrementAndGet();
         }
     }
@@ -492,32 +500,17 @@ public final class StatusServer implements AutoCloseable {
         connection.send(startWaitingForChunks.toByteArray());
     }
 
-    private void sendInitialChunks(ClientConnection connection) throws IOException {
-        connection.send(ChunkData.setChunkCacheCenter(0, 0));
-        connection.send(ChunkData.chunkBatchStart());
-        int batchSize = 0;
-        for (int chunkZ = -ChunkData.VIEW_RADIUS; chunkZ <= ChunkData.VIEW_RADIUS; chunkZ++) {
-            for (int chunkX = -ChunkData.VIEW_RADIUS; chunkX <= ChunkData.VIEW_RADIUS; chunkX++) {
-                connection.send(ChunkData.chunkPacket(chunkX, chunkZ, gameData.plainsBiomeId()));
-                batchSize++;
-            }
-        }
-        connection.send(ChunkData.chunkBatchFinished(batchSize));
-    }
-
-    private static void handlePlay(ClientConnection connection) throws IOException {
-        while (true) {
-            byte[] packet = connection.readPacket();
-            if (packet == null) {
-                return;
-            }
-            DataInputStream input = packetInput(packet);
-            int id = PacketCodec.readVarInt(input);
-            if (id == 0x1c) {
-                if (input.available() != Long.BYTES) {
-                    throw new IOException("Keep-alive response must contain one long");
+    void broadcastBlockUpdate(int x, int y, int z, int stateId) throws IOException {
+        byte[] packet = ChunkData.blockUpdate(x, y, z, stateId);
+        for (PlaySession session : playSessions) {
+            try {
+                session.sendBlockUpdateIfLoaded(x, y, z, packet);
+            } catch (IOException exception) {
+                try {
+                    session.close();
+                } catch (IOException ignored) {
+                    // The connection is already failing.
                 }
-                connection.acknowledgeKeepAlive(input.readLong());
             }
         }
     }
