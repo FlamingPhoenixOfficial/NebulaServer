@@ -30,7 +30,7 @@ public final class MultiplayerTest {
             LoginTestSupport.writeGameData(root);
             GameData gameData = GameData.load(root);
             ServerConfig config = new ServerConfig("127.0.0.1", 0, "Test", 20, VIEW_DISTANCE, THRESHOLD, false);
-            try (var running = LoginTestSupport.start(config, gameData, (username, serverId) -> {
+            try (var running = LoginTestSupport.start(config, gameData, root.resolve("world"), (username, serverId) -> {
                 throw new AssertionError("Offline login must not contact the session server");
             })) {
                 int port = running.port();

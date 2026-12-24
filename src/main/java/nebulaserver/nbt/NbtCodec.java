@@ -51,6 +51,29 @@ public final class NbtCodec {
         return value;
     }
 
+    public static byte[] writeNamedCompound(String name, Map<String, Object> compound) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream output = new DataOutputStream(bytes);
+        output.writeByte(COMPOUND);
+        writeNbtString(output, name);
+        writeCompound(output, compound);
+        return bytes.toByteArray();
+    }
+
+    public static Map<String, Object> readNamedCompound(byte[] bytes) throws IOException {
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes));
+        int type = input.readUnsignedByte();
+        if (type != COMPOUND) {
+            throw new IOException("NBT file root must be a compound, got type " + type);
+        }
+        readNbtString(input);
+        Map<String, Object> value = readCompound(input);
+        if (input.available() != 0) {
+            throw new IOException("Trailing bytes after NBT file root");
+        }
+        return value;
+    }
+
     private static void writePayload(DataOutputStream output, int type, Object value) throws IOException {
         switch (type) {
             case BYTE -> output.writeByte(value instanceof Boolean bool ? (bool ? 1 : 0) : ((Number) value).byteValue());

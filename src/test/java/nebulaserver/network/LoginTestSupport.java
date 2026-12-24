@@ -22,9 +22,15 @@ final class LoginTestSupport {
     private LoginTestSupport() {
     }
 
-    static RunningServer start(ServerConfig config, GameData gameData, SessionAuthenticator authenticator)
-            throws IOException {
-        StatusServer server = new StatusServer(config, gameData, authenticator);
+    static RunningServer start(ServerConfig config, GameData gameData, Path worldDirectory,
+                               SessionAuthenticator authenticator) throws IOException {
+        return start(config, gameData, worldDirectory, authenticator, Long.MAX_VALUE);
+    }
+
+    static RunningServer start(ServerConfig config, GameData gameData, Path worldDirectory,
+                               SessionAuthenticator authenticator, long autosaveIntervalMillis) throws IOException {
+        StatusServer server = new StatusServer(config, gameData, authenticator, worldDirectory,
+                autosaveIntervalMillis);
         AtomicReference<IOException> error = new AtomicReference<>();
         Thread.startVirtualThread(() -> {
             try {

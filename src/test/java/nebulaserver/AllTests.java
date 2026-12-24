@@ -12,9 +12,11 @@ import nebulaserver.network.OnlineLoginTest;
 import nebulaserver.network.PacketFramingTest;
 import nebulaserver.network.PacketLayoutTest;
 import nebulaserver.network.RegistrySyncDataTest;
+import nebulaserver.network.SavingTest;
 import nebulaserver.network.StartupFailureLoggingTest;
 import nebulaserver.network.VarNumbersTest;
 import nebulaserver.world.FlatWorldTest;
+import nebulaserver.world.WorldStorageTest;
 
 public final class AllTests {
     private AllTests() {
@@ -36,6 +38,8 @@ public final class AllTests {
         ChunkDataTest.run();
         RegistrySyncDataTest.run();
         FlatWorldTest.run();
+        WorldStorageTest.run();
+        SavingTest.run();
         StartupFailureLoggingTest.run();
         System.out.println("All tests passed.");
     }

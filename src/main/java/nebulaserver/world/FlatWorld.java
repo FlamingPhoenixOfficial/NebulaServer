@@ -82,6 +82,15 @@ public final class FlatWorld {
         return blockState(x, y, z) == AIR && setBlock(x, y, z, STONE);
     }
 
+    public synchronized List<Change> allChanges() {
+        List<Change> changes = new ArrayList<>(overrides.size());
+        for (Map.Entry<Long, Integer> entry : overrides.entrySet()) {
+            long key = entry.getKey();
+            changes.add(new Change(blockX(key), blockY(key), blockZ(key), entry.getValue()));
+        }
+        return changes;
+    }
+
     public synchronized List<Change> changesInChunk(int chunkX, int chunkZ) {
         List<Change> changes = new ArrayList<>();
         for (Map.Entry<Long, Integer> entry : overrides.entrySet()) {
