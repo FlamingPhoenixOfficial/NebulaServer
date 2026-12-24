@@ -32,7 +32,7 @@ public final class StartupFailureLoggingTest {
             GameData gameData = GameData.load(root);
             ServerConfig config = new ServerConfig("127.0.0.1", 0, "Test", 1, 2, -1, false);
             try (LogCapture logs = new LogCapture();
-                 var running = LoginTestSupport.start(config, gameData, (username, serverId) -> {
+                 var running = LoginTestSupport.start(config, gameData, root.resolve("world"), (username, serverId) -> {
                      throw new AssertionError("Offline login must not contact the session server");
                  })) {
                 verifyLoginFailure(running.port(), logs);

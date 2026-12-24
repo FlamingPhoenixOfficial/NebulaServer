@@ -7,7 +7,9 @@ import nebulaserver.bootstrap.ServerConfig;
 import nebulaserver.network.GameData;
 import nebulaserver.network.StatusServer;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.file.Path;
 import java.util.logging.ConsoleHandler;
 import java.util.logging.FileHandler;
@@ -47,17 +49,39 @@ public final class Main {
                         + "Check the internet connection and restart the server.", exception);
             }
         }
-        StatusServer server = new StatusServer(config, gameData);
+        StatusServer server = new StatusServer(config, gameData, root.resolve("world"));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
                 server.close();
             } catch (IOException exception) {
-                LOGGER.log(Level.SEVERE, "Could not close the server socket", exception);
+                LOGGER.log(Level.SEVERE, "Could not save the world and close the server", exception);
             }
         }, "shutdown"));
+        startConsole(server);
 
         LOGGER.info("Starting NebulaServer for Minecraft 26.4.1");
         server.run();
+    }
+
+    private static void startConsole(StatusServer server) {
+        Thread.startVirtualThread(() -> {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(System.in))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if ("stop".equalsIgnoreCase(line.trim())) {
+                        LOGGER.info("Stopping the server");
+                        try {
+                            server.close();
+                        } catch (IOException exception) {
+                            LOGGER.log(Level.SEVERE, "Could not save the world before exit", exception);
+                        }
+                        return;
+                    }
+                }
+            } catch (IOException exception) {
+                LOGGER.log(Level.FINE, "Console input could not be read", exception);
+            }
+        });
     }
 
     private static GameData loadGameData(Path dataDirectory) {

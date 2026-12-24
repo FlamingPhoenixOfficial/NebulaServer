@@ -32,17 +32,19 @@ public final class PacketLayoutTest {
             if (gameData.overworldDimensionId() == 0) {
                 throw new AssertionError("Fixture should use a nonzero overworld dimension id");
             }
-            verifyOfflineLoginFinishedAndPlayStart(gameData);
-            verifyOnlineApplyOptionsAndLoginFinished(gameData);
+            Path worldDirectory = root.resolve("world");
+            verifyOfflineLoginFinishedAndPlayStart(gameData, worldDirectory);
+            verifyOnlineApplyOptionsAndLoginFinished(gameData, worldDirectory);
         } finally {
             LoginTestSupport.deleteTree(root);
         }
     }
 
-    private static void verifyOfflineLoginFinishedAndPlayStart(GameData gameData) throws Exception {
+    private static void verifyOfflineLoginFinishedAndPlayStart(GameData gameData, Path worldDirectory)
+            throws Exception {
         String username = "LayoutOffline";
         ServerConfig config = new ServerConfig("127.0.0.1", 0, "Test", 20, 8, THRESHOLD, false);
-        try (var running = LoginTestSupport.start(config, gameData, (name, serverId) -> {
+        try (var running = LoginTestSupport.start(config, gameData, worldDirectory, (name, serverId) -> {
             throw new AssertionError("Offline login must not contact the session server");
         })) {
             int port = running.port();
@@ -250,7 +252,8 @@ public final class PacketLayoutTest {
         }
     }
 
-    private static void verifyOnlineApplyOptionsAndLoginFinished(GameData gameData) throws Exception {
+    private static void verifyOnlineApplyOptionsAndLoginFinished(GameData gameData, Path worldDirectory)
+            throws Exception {
         String username = "LayoutOnline";
         UUID playerId = UUID.fromString("12345678-1234-5678-9abc-def012345678");
         List<GameProfile.Property> properties = List.of(
@@ -263,7 +266,7 @@ public final class PacketLayoutTest {
             return new GameProfile(playerId, username, properties);
         };
         ServerConfig config = new ServerConfig("127.0.0.1", 0, "Test", 20, 8, THRESHOLD, true);
-        try (var running = LoginTestSupport.start(config, gameData, authenticator)) {
+        try (var running = LoginTestSupport.start(config, gameData, worldDirectory, authenticator)) {
             int port = running.port();
             try (Socket socket = connect(port)) {
                 InputStream rawInput = socket.getInputStream();

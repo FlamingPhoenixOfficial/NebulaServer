@@ -2,6 +2,7 @@ package nebulaserver.network;
 
 import nebulaserver.bootstrap.ServerConfig;
 import nebulaserver.world.FlatWorld;
+import nebulaserver.world.PlayerState;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -44,15 +45,16 @@ final class PlaySession {
     private final Set<Long> loadedChunks = new HashSet<>();
     private int centerChunkX = Integer.MIN_VALUE;
     private int centerChunkZ = Integer.MIN_VALUE;
-    private double x = 0.5;
-    private double y = 64.0;
-    private double z = 0.5;
+    private double x;
+    private double y;
+    private double z;
     private float yaw;
     private float pitch;
-    private boolean onGround = true;
+    private boolean onGround;
 
     PlaySession(StatusServer server, ClientConnection connection, GameData gameData,
-                ServerConfig config, FlatWorld world, int entityId, GameProfile profile) {
+                ServerConfig config, FlatWorld world, int entityId, GameProfile profile,
+                PlayerState initial) {
         this.server = server;
         this.connection = connection;
         this.gameData = gameData;
@@ -60,6 +62,12 @@ final class PlaySession {
         this.viewDistance = config.viewDistance();
         this.entityId = entityId;
         this.profile = profile;
+        this.x = initial.x();
+        this.y = initial.y();
+        this.z = initial.z();
+        this.yaw = initial.yaw();
+        this.pitch = initial.pitch();
+        this.onGround = initial.onGround();
     }
 
     int entityId() {
@@ -70,8 +78,8 @@ final class PlaySession {
         return profile;
     }
 
-    synchronized PlayerSnapshot snapshot() {
-        return new PlayerSnapshot(x, y, z, yaw, pitch, onGround);
+    synchronized PlayerState snapshot() {
+        return new PlayerState(x, y, z, yaw, pitch, onGround);
     }
 
     synchronized void sendPacket(byte[] packet) throws IOException {
@@ -79,8 +87,8 @@ final class PlaySession {
     }
 
     synchronized void sendInitialChunks() throws IOException {
-        centerChunkX = 0;
-        centerChunkZ = 0;
+        centerChunkX = Math.floorDiv((int) Math.floor(x), 16);
+        centerChunkZ = Math.floorDiv((int) Math.floor(z), 16);
         List<ChunkPosition> chunks = chunksAround(centerChunkX, centerChunkZ);
         connection.send(ChunkData.setChunkCacheCenter(centerChunkX, centerChunkZ));
         sendChunkBatch(chunks);
@@ -447,9 +455,6 @@ final class PlaySession {
         if (input.available() != 0) {
             throw new IOException(packet + " has unexpected trailing data");
         }
-    }
-
-    record PlayerSnapshot(double x, double y, double z, float yaw, float pitch, boolean onGround) {
     }
 
     private record ChunkPosition(int x, int z) {

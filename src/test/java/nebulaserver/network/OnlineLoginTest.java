@@ -52,7 +52,7 @@ public final class OnlineLoginTest {
                         List.of(new GameProfile.Property("textures", "dGV4dHVyZQ==", "c2lnbmF0dXJl")));
             };
             ServerConfig config = new ServerConfig("127.0.0.1", 0, "Test", 20, 8, 32, true);
-            try (var running = LoginTestSupport.start(config, gameData, authenticator)) {
+            try (var running = LoginTestSupport.start(config, gameData, root.resolve("world"), authenticator)) {
                 verifyOnlineLogin(running.port(), realId, gameData.registryPackets().size());
                 String serverId = lastServerId.get();
                 if (serverId == null || serverId.length() != 40 || !serverId.matches("[0-9A-V]{40}")) {

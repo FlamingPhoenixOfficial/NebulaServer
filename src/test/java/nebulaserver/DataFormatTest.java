@@ -32,6 +32,17 @@ public final class DataFormatTest {
         if (!doubles.equals(List.of(0.0, 0.1, 0.0))) {
             throw new AssertionError("JSON decimal list was not encoded as NBT doubles");
         }
+        Map<String, Object> root = new java.util.LinkedHashMap<>();
+        root.put("Pos", List.of(1.5, 64.0, -2.5));
+        root.put("Count", (byte) 7);
+        root.put("Flag", true);
+        if (!root.equals(NbtCodec.readNamedCompound(NbtCodec.writeNamedCompound("", root)))) {
+            throw new AssertionError("Named NBT compound did not round-trip");
+        }
+        byte[] named = NbtCodec.writeNamedCompound("", root);
+        if ((named[0] & 0xFF) != 10 || named[1] != 0 || named[2] != 0) {
+            throw new AssertionError("Named NBT root should be an unnamed compound");
+        }
         assertInvalidNbtList(List.of(true, 1));
         assertInvalidJsonNumbers();
     }

@@ -3,6 +3,8 @@ package nebulaserver.network;
 import nebulaserver.bootstrap.ServerConfig;
 import nebulaserver.nbt.NbtCodec;
 import nebulaserver.world.FlatWorld;
+import nebulaserver.world.PlayerState;
+import nebulaserver.world.WorldStorage;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -43,6 +46,7 @@ public final class StatusServer implements AutoCloseable {
     private static final String KNOWN_PACK_NAMESPACE = "minecraft";
     private static final String KNOWN_PACK_ID = "core";
     private static final String KNOWN_PACK_VERSION = "26.4.1";
+    private static final long AUTOSAVE_INTERVAL_MILLIS = 5 * 60 * 1000L;
 
     private final ServerConfig config;
     private final GameData gameData;
@@ -50,21 +54,36 @@ public final class StatusServer implements AutoCloseable {
     private final ServerSocket listener = new ServerSocket();
     private final AtomicInteger onlinePlayers = new AtomicInteger();
     private final AtomicInteger nextEntityId = new AtomicInteger();
-    private final FlatWorld world = new FlatWorld();
+    private final WorldStorage storage;
+    private final FlatWorld world;
     private final Set<PlaySession> playSessions = ConcurrentHashMap.newKeySet();
     private final Object socialLock = new Object();
+    private final Object saveLock = new Object();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Thread autosaveThread;
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile boolean running = true;
 
-    public StatusServer(ServerConfig config, GameData gameData) throws IOException {
-        this(config, gameData, new HttpSessionAuthenticator());
+    public StatusServer(ServerConfig config, GameData gameData, Path worldDirectory) throws IOException {
+        this(config, gameData, new HttpSessionAuthenticator(), worldDirectory, AUTOSAVE_INTERVAL_MILLIS);
     }
 
-    StatusServer(ServerConfig config, GameData gameData, SessionAuthenticator authenticator) throws IOException {
+    StatusServer(ServerConfig config, GameData gameData, SessionAuthenticator authenticator,
+                 Path worldDirectory) throws IOException {
+        this(config, gameData, authenticator, worldDirectory, AUTOSAVE_INTERVAL_MILLIS);
+    }
+
+    StatusServer(ServerConfig config, GameData gameData, SessionAuthenticator authenticator,
+                 Path worldDirectory, long autosaveIntervalMillis) throws IOException {
         this.config = config;
         this.gameData = gameData;
         this.authenticator = authenticator;
+        this.storage = new WorldStorage(worldDirectory);
+        this.world = storage.loadWorld();
         listener.bind(new InetSocketAddress(config.address(), config.port()));
+        this.autosaveThread = Thread.ofVirtual().name("autosave").unstarted(
+                () -> autosaveLoop(autosaveIntervalMillis));
+        this.autosaveThread.start();
     }
 
     public void run() throws IOException {
@@ -247,8 +266,10 @@ public final class StatusServer implements AutoCloseable {
         awaitConfigurationAcknowledgement(connection);
         trace.stage = "play start";
         int entityId = nextEntityId.incrementAndGet();
-        PlaySession session = new PlaySession(this, connection, gameData, config, world, entityId, profile);
-        sendPlayLogin(connection, entityId, profile);
+        PlayerState initialState = loadPlayerState(profile);
+        PlaySession session = new PlaySession(this, connection, gameData, config, world, entityId, profile,
+                initialState);
+        sendPlayLogin(connection, entityId, profile, initialState);
         session.sendInitialChunks();
         connection.enterPlay();
         connection.flush();
@@ -275,6 +296,7 @@ public final class StatusServer implements AutoCloseable {
             session.handlePlay();
         } finally {
             if (joined) {
+                savePlayerQuietly(session);
                 synchronized (socialLock) {
                     playSessions.remove(session);
                     try {
@@ -353,7 +375,7 @@ public final class StatusServer implements AutoCloseable {
     }
 
     private byte[] playerEntityPacket(PlaySession session) throws IOException {
-        PlaySession.PlayerSnapshot state = session.snapshot();
+        PlayerState state = session.snapshot();
         return PlayPackets.addPlayerEntity(session.entityId(), session.profile().id(),
                 state.x(), state.y(), state.z(), state.yaw(), state.pitch(), gameData.playerEntityTypeId());
     }
@@ -532,7 +554,7 @@ public final class StatusServer implements AutoCloseable {
         }
     }
 
-    private void sendPlayLogin(ClientConnection connection, int entityId, GameProfile profile)
+    private void sendPlayLogin(ClientConnection connection, int entityId, GameProfile profile, PlayerState state)
             throws IOException {
         ByteArrayOutputStream login = packet(0x33);
         new DataOutputStream(login).writeInt(entityId);
@@ -569,14 +591,14 @@ public final class StatusServer implements AutoCloseable {
         ByteArrayOutputStream position = packet(0x4a);
         DataOutputStream positionData = new DataOutputStream(position);
         PacketCodec.writeVarInt(position, 0);
-        positionData.writeDouble(0.5);
-        positionData.writeDouble(64.0);
-        positionData.writeDouble(0.5);
+        positionData.writeDouble(state.x());
+        positionData.writeDouble(state.y());
+        positionData.writeDouble(state.z());
         positionData.writeDouble(0.0);
         positionData.writeDouble(0.0);
         positionData.writeDouble(0.0);
-        positionData.writeFloat(0.0f);
-        positionData.writeFloat(0.0f);
+        positionData.writeFloat(state.yaw());
+        positionData.writeFloat(state.pitch());
         positionData.writeInt(0);
         connection.send(position.toByteArray());
 
@@ -801,9 +823,103 @@ public final class StatusServer implements AutoCloseable {
         return escaped.toString();
     }
 
+    private void autosaveLoop(long intervalMillis) {
+        while (running) {
+            try {
+                Thread.sleep(intervalMillis);
+            } catch (InterruptedException exception) {
+                return;
+            }
+            if (!running) {
+                return;
+            }
+            try {
+                saveAll();
+            } catch (IOException exception) {
+                LOGGER.log(Level.WARNING, "Autosave failed: " + exception.getMessage(), exception);
+            }
+        }
+    }
+
+    private PlayerState loadPlayerState(GameProfile profile) {
+        try {
+            return storage.loadPlayer(profile.id()).orElse(PlayerState.DEFAULT);
+        } catch (IOException exception) {
+            LOGGER.log(Level.WARNING, "Could not load saved data for player '" + profile.name() + "': "
+                    + exception.getMessage() + ". The player starts at the spawn position.", exception);
+            return PlayerState.DEFAULT;
+        }
+    }
+
+    private void savePlayerQuietly(PlaySession session) {
+        synchronized (saveLock) {
+            try {
+                storage.savePlayer(session.profile().id(), session.snapshot());
+            } catch (IOException exception) {
+                LOGGER.log(Level.WARNING, "Could not save player data for '" + session.profile().name()
+                        + "': " + exception.getMessage(), exception);
+            }
+        }
+    }
+
+    void saveAll() throws IOException {
+        synchronized (saveLock) {
+            IOException failure = null;
+            for (PlaySession session : List.copyOf(playSessions)) {
+                try {
+                    storage.savePlayer(session.profile().id(), session.snapshot());
+                } catch (IOException exception) {
+                    LOGGER.log(Level.WARNING, "Could not save player data for '" + session.profile().name()
+                            + "': " + exception.getMessage(), exception);
+                    if (failure == null) {
+                        failure = exception;
+                    } else {
+                        failure.addSuppressed(exception);
+                    }
+                }
+            }
+            try {
+                storage.saveWorld(world);
+            } catch (IOException exception) {
+                if (failure == null) {
+                    failure = exception;
+                } else {
+                    failure.addSuppressed(exception);
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
     @Override
     public void close() throws IOException {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         running = false;
-        listener.close();
+        autosaveThread.interrupt();
+        IOException failure = null;
+        try {
+            saveAll();
+        } catch (IOException exception) {
+            failure = exception;
+        }
+        try {
+            listener.close();
+        } catch (IOException exception) {
+            if (failure == null) {
+                failure = exception;
+            } else {
+                failure.addSuppressed(exception);
+            }
+        }
+        for (PlaySession session : List.copyOf(playSessions)) {
+            closeQuietly(session);
+        }
+        if (failure != null) {
+            throw failure;
+        }
     }
 }
