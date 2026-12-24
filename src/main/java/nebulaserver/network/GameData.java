@@ -97,7 +97,7 @@ public final class GameData {
         if (missing.isEmpty()) {
             return null;
         }
-        return "Offline login needs official 26.4.1 generated data. Missing: " + String.join(", ", missing)
+        return "Login needs official 26.4.1 generated data. Missing: " + String.join(", ", missing)
                 + ". Copy generated/reports/registries.json and generated/data/ into this server's data/ directory.";
     }
 
@@ -149,7 +149,7 @@ public final class GameData {
         return overworldDimensionId;
     }
 
-    static List<String> synchronizedRegistries() {
+    public static List<String> synchronizedRegistries() {
         return SYNCHRONIZED_REGISTRIES;
     }
 

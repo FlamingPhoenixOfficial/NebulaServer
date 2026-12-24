@@ -1,5 +1,6 @@
 package nebulaserver.network;
 
+import javax.crypto.Cipher;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -16,8 +17,8 @@ final class ClientConnection implements AutoCloseable {
     private static final Outbound STOP = new Outbound(null, null, true);
 
     private final Socket socket;
-    private final InputStream input;
-    private final OutputStream output;
+    private volatile InputStream input;
+    private volatile OutputStream output;
     private final BlockingQueue<Outbound> outbound = new ArrayBlockingQueue<>(1024);
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile int compressionThreshold = -1;
@@ -66,6 +67,11 @@ final class ClientConnection implements AutoCloseable {
 
     void enableCompression(int threshold) {
         compressionThreshold = threshold;
+    }
+
+    void enableEncryption(Cipher decrypt, Cipher encrypt) {
+        input = new EncryptedInputStream(input, decrypt);
+        output = new EncryptedOutputStream(output, encrypt);
     }
 
     void enterPlay() {

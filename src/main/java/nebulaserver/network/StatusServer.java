@@ -1,6 +1,7 @@
 package nebulaserver.network;
 
 import nebulaserver.bootstrap.ServerConfig;
+import nebulaserver.nbt.NbtCodec;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -12,10 +13,19 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.MessageDigest;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
@@ -23,17 +33,27 @@ import java.util.logging.Logger;
 
 public final class StatusServer implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger("NebulaServer");
-    private static final int PROTOCOL_VERSION = 779;
+    static final int PROTOCOL_VERSION = 779;
+    private static final byte OPTION_ENCRYPTION = 1;
+    private static final byte OPTION_COMPRESSION = 2;
+
     private final ServerConfig config;
     private final GameData gameData;
+    private final SessionAuthenticator authenticator;
     private final ServerSocket listener = new ServerSocket();
     private final AtomicInteger onlinePlayers = new AtomicInteger();
     private final AtomicInteger nextEntityId = new AtomicInteger();
+    private final SecureRandom secureRandom = new SecureRandom();
     private volatile boolean running = true;
 
     public StatusServer(ServerConfig config, GameData gameData) throws IOException {
+        this(config, gameData, new HttpSessionAuthenticator());
+    }
+
+    StatusServer(ServerConfig config, GameData gameData, SessionAuthenticator authenticator) throws IOException {
         this.config = config;
         this.gameData = gameData;
+        this.authenticator = authenticator;
         listener.bind(new InetSocketAddress(config.address(), config.port()));
     }
 
@@ -56,15 +76,45 @@ public final class StatusServer implements AutoCloseable {
     }
 
     private void handleClient(Socket client) {
+        SessionTrace trace = new SessionTrace(client);
         try (ClientConnection connection = new ClientConnection(client)) {
             client.setSoTimeout(40_000);
-            handleConnection(connection);
-        } catch (IOException exception) {
-            LOGGER.log(Level.FINE, "Closed client connection: " + client.getRemoteSocketAddress(), exception);
+            handleConnection(connection, trace);
+        } catch (IOException | RuntimeException exception) {
+            logConnectionFailure(trace, exception);
         }
     }
 
-    private void handleConnection(ClientConnection connection) throws IOException {
+    private static void logConnectionFailure(SessionTrace trace, Exception exception) {
+        if ("status".equals(trace.stage) || "play".equals(trace.stage)) {
+            LOGGER.log(Level.FINE, "Closed client connection from " + trace.remote + ": "
+                    + describeFailure(exception), exception);
+            return;
+        }
+        String task = switch (trace.stage) {
+            case "configuration" -> "Configuration";
+            case "play start" -> "Play start";
+            default -> "Login";
+        };
+        LOGGER.log(Level.WARNING, task + " failed for player '" + printable(trace.username) + "' from "
+                + trace.remote + ": " + describeFailure(exception), exception);
+    }
+
+    private static String describeFailure(Throwable failure) {
+        if (failure instanceof SocketTimeoutException) {
+            return "timed out waiting for the client";
+        }
+        if (failure instanceof EOFException) {
+            return "client closed the connection before sending the next packet";
+        }
+        String message = failure.getMessage();
+        if (message == null || message.isBlank()) {
+            return failure.getClass().getSimpleName();
+        }
+        return message;
+    }
+
+    private void handleConnection(ClientConnection connection, SessionTrace trace) throws IOException {
         DataInputStream handshake = packetInput(requirePacket(connection));
         int packetId = PacketCodec.readVarInt(handshake);
         if (packetId != 0) {
@@ -79,14 +129,18 @@ public final class StatusServer implements AutoCloseable {
         }
 
         if (nextState == 1) {
+            trace.stage = "status";
             handleStatus(connection);
         } else if (nextState == 2) {
             if (protocolVersion != PROTOCOL_VERSION) {
-                sendDisconnect(connection, 0, "This server requires Minecraft 26.4.1.");
+                LOGGER.warning("Login failed for connection from " + trace.remote + ": client protocol "
+                        + protocolVersion + " is not supported; this server requires Minecraft 26.4.1 (protocol "
+                        + PROTOCOL_VERSION + ")");
+                sendLoginDisconnect(connection, "This server requires Minecraft 26.4.1.");
                 connection.flush();
                 return;
             }
-            handleLogin(connection);
+            handleLogin(connection, trace);
         } else {
             throw new IOException("Unsupported handshake state: " + nextState);
         }
@@ -119,12 +173,13 @@ public final class StatusServer implements AutoCloseable {
         }
     }
 
-    private void handleLogin(ClientConnection connection) throws IOException {
+    private void handleLogin(ClientConnection connection, SessionTrace trace) throws IOException {
         DataInputStream loginStart = packetInput(requirePacket(connection));
         if (PacketCodec.readVarInt(loginStart) != 0) {
             throw new IOException("Expected login start packet");
         }
         String username = readString(loginStart, 16);
+        trace.username = username;
         loginStart.readLong();
         loginStart.readLong();
         if (loginStart.available() != 0 || !username.matches("[A-Za-z0-9_]{1,16}")) {
@@ -132,54 +187,177 @@ public final class StatusServer implements AutoCloseable {
         }
 
         if (gameData == null) {
-            String missing = GameData.missingFiles(java.nio.file.Path.of("data"));
-            sendDisconnect(connection, 0, missing == null
-                    ? "Generated game data could not be loaded."
-                    : missing);
+            String missing = GameData.missingFiles(Path.of("data"));
+            String reason = missing == null ? "Generated game data could not be loaded." : missing;
+            LOGGER.warning("Login failed for player '" + username + "' from " + trace.remote + ": " + reason);
+            sendLoginDisconnect(connection, reason);
             connection.flush();
             return;
         }
 
-        if (config.compressionThreshold() >= 0) {
-            ByteArrayOutputStream compression = packet(3);
-            PacketCodec.writeVarInt(compression, config.compressionThreshold());
-            connection.send(compression.toByteArray());
+        GameProfile profile;
+        if (config.onlineMode()) {
+            profile = onlineLogin(connection, username, trace);
+            if (profile == null) {
+                return;
+            }
+        } else {
+            UUID playerId = UUID.nameUUIDFromBytes(
+                    ("OfflinePlayer:" + username).getBytes(StandardCharsets.UTF_8));
+            profile = new GameProfile(playerId, username, List.of());
+        }
+
+        boolean compression = config.compressionThreshold() >= 0;
+        if (compression) {
+            ByteArrayOutputStream setupCompression = packet(0x03);
+            PacketCodec.writeVarInt(setupCompression, config.compressionThreshold());
+            connection.send(setupCompression.toByteArray());
+        }
+
+        ByteArrayOutputStream loginFinished = packet(0x02);
+        writeGameProfile(loginFinished, profile);
+        writeUuid(loginFinished, UUID.randomUUID());
+        loginFinished.write(compression ? OPTION_COMPRESSION : 0);
+        connection.send(loginFinished.toByteArray());
+        connection.flush();
+
+        DataInputStream acknowledged = packetInput(requirePacket(connection));
+        int acknowledgedId = PacketCodec.readVarInt(acknowledged);
+        if (acknowledgedId != 0x03 || acknowledged.available() != 0) {
+            throw new IOException(acknowledgedId == 0x03
+                    ? "Login acknowledged packet must not contain extra data"
+                    : "Expected login acknowledged packet (0x03), got 0x" + Integer.toHexString(acknowledgedId));
+        }
+        if (compression) {
             connection.enableCompression(config.compressionThreshold());
         }
 
-        UUID playerId = UUID.nameUUIDFromBytes(
-                ("OfflinePlayer:" + username).getBytes(StandardCharsets.UTF_8));
-        ByteArrayOutputStream success = packet(2);
-        writeUuid(success, playerId);
-        GameData.writeString(success, username);
-        PacketCodec.writeVarInt(success, 0);
-        writeUuid(success, UUID.randomUUID());
-        success.write(0);
-        connection.send(success.toByteArray());
-
-        DataInputStream acknowledged = packetInput(requirePacket(connection));
-        if (PacketCodec.readVarInt(acknowledged) != 3 || acknowledged.available() != 0) {
-            throw new IOException("Expected login acknowledged packet");
-        }
-
+        trace.stage = "configuration";
         sendConfiguration(connection);
         awaitConfigurationAcknowledgement(connection);
-        sendPlayLogin(connection, nextEntityId.incrementAndGet());
+        trace.stage = "play start";
+        int entityId = nextEntityId.incrementAndGet();
+        sendPlayLogin(connection, entityId, profile);
         connection.enterPlay();
         connection.flush();
+        trace.stage = "play";
 
         int playerCount = onlinePlayers.incrementAndGet();
         if (playerCount > config.maxPlayers()) {
             onlinePlayers.decrementAndGet();
-            sendDisconnect(connection, 0x21, "The server is full.");
+            LOGGER.warning("Play start failed for player '" + profile.name() + "' from " + trace.remote
+                    + ": the server is full (" + config.maxPlayers() + " players)");
+            sendPlayDisconnect(connection, "The server is full.");
             connection.flush();
             return;
         }
+        LOGGER.info(() -> "User " + profile.name() + " logged in with UUID " + profile.id()
+                + (config.onlineMode() ? " (online mode)" : " (offline mode)"));
         try {
             handlePlay(connection);
         } finally {
             onlinePlayers.decrementAndGet();
         }
+    }
+
+    private GameProfile onlineLogin(ClientConnection connection, String username, SessionTrace trace)
+            throws IOException {
+        KeyPair serverKeys;
+        try {
+            serverKeys = LoginCrypto.generateKeyPair();
+        } catch (GeneralSecurityException exception) {
+            throw new IOException("Could not create the server encryption key", exception);
+        }
+        long salt = secureRandom.nextLong();
+
+        ByteArrayOutputStream keyRequest = packet(0x01);
+        new DataOutputStream(keyRequest).writeLong(salt);
+        GameData.writeString(keyRequest, LoginCrypto.SERVER_NAME);
+        writeByteArray(keyRequest, serverKeys.getPublic().getEncoded());
+        keyRequest.write(1);
+        connection.send(keyRequest.toByteArray());
+        connection.flush();
+
+        byte[] keyResponse = requirePacket(connection);
+        PublicKey clientKey;
+        byte[] signature;
+        try {
+            DataInputStream input = packetInput(keyResponse);
+            if (PacketCodec.readVarInt(input) != 0x01) {
+                throw new IOException("Expected key packet");
+            }
+            byte[] encodedClientKey = readByteArray(input, LoginCrypto.MAX_PUBLIC_KEY_BYTES);
+            signature = new byte[LoginCrypto.INTEGRITY_SIGNATURE_BYTES];
+            input.readFully(signature);
+            if (input.available() != 0) {
+                throw new IOException("Unexpected data in key packet");
+            }
+            clientKey = LoginCrypto.decodePublicKey(encodedClientKey);
+        } catch (IOException | GeneralSecurityException invalid) {
+            LOGGER.log(Level.WARNING, "Login failed for player '" + username + "' from " + trace.remote
+                    + ": invalid key packet: " + describeFailure(invalid), invalid);
+            sendLoginDisconnect(connection, "Failed to verify username!");
+            connection.flush();
+            return null;
+        }
+
+        LoginCrypto.SessionKeys keys;
+        try {
+            keys = LoginCrypto.createServerKeys(serverKeys, salt, username, clientKey, true, PROTOCOL_VERSION);
+        } catch (GeneralSecurityException | IOException invalid) {
+            LOGGER.log(Level.WARNING, "Login failed for player '" + username + "' from " + trace.remote
+                    + ": invalid key exchange: " + describeFailure(invalid), invalid);
+            sendLoginDisconnect(connection, "Failed to verify username!");
+            connection.flush();
+            return null;
+        }
+        if (!MessageDigest.isEqual(keys.integrityDigest(), signature)) {
+            LOGGER.warning("Login failed for player '" + username + "' from " + trace.remote
+                    + ": key exchange signature is invalid");
+            sendLoginDisconnect(connection, "Failed to verify username!");
+            connection.flush();
+            return null;
+        }
+
+        GameProfile profile = null;
+        boolean authServerFailed = false;
+        try {
+            profile = authenticator.authenticate(username, keys.authenticationDigest());
+        } catch (IOException failure) {
+            authServerFailed = true;
+            LOGGER.log(Level.WARNING, "Login failed for player '" + username + "' from " + trace.remote
+                    + ": authentication servers are unavailable: " + describeFailure(failure), failure);
+        }
+        if (profile == null) {
+            if (authServerFailed) {
+                sendLoginDisconnect(connection, "Authentication servers are unavailable. Please try again later.");
+            } else {
+                LOGGER.warning("Login failed for player '" + username + "' from " + trace.remote
+                        + ": invalid session (Mojang did not confirm this account)");
+                sendLoginDisconnect(connection, "Failed to verify username!");
+            }
+            connection.flush();
+            return null;
+        }
+
+        ByteArrayOutputStream applyOptions = packet(0x06);
+        applyOptions.write(OPTION_ENCRYPTION);
+        connection.send(applyOptions.toByteArray());
+        connection.flush();
+
+        DataInputStream applied = packetInput(requirePacket(connection));
+        int appliedId = PacketCodec.readVarInt(applied);
+        if (appliedId != 0x05 || applied.available() != 0) {
+            throw new IOException(appliedId == 0x05
+                    ? "Options applied packet must not contain extra data"
+                    : "Expected options applied packet (0x05), got 0x" + Integer.toHexString(appliedId));
+        }
+        try {
+            connection.enableEncryption(keys.serverInboundCipher(), keys.serverOutboundCipher());
+        } catch (GeneralSecurityException exception) {
+            throw new IOException("Could not enable encryption", exception);
+        }
+        return profile;
     }
 
     private void sendConfiguration(ClientConnection connection) throws IOException {
@@ -205,10 +383,12 @@ public final class StatusServer implements AutoCloseable {
             if (id < 0 || id > 9) {
                 throw new IOException("Unknown configuration packet ID: " + id);
             }
+            LOGGER.fine(() -> "Ignored configuration packet ID " + id + " while waiting for finish configuration");
         }
     }
 
-    private void sendPlayLogin(ClientConnection connection, int entityId) throws IOException {
+    private void sendPlayLogin(ClientConnection connection, int entityId, GameProfile profile)
+            throws IOException {
         ByteArrayOutputStream login = packet(0x33);
         new DataOutputStream(login).writeInt(entityId);
         login.write(0);
@@ -228,7 +408,7 @@ public final class StatusServer implements AutoCloseable {
         login.write(0);
         PacketCodec.writeVarInt(login, 0);
         PacketCodec.writeVarInt(login, 63);
-        login.write(0);
+        login.write(config.onlineMode() ? 1 : 0);
         login.write(0);
         connection.send(login.toByteArray());
 
@@ -300,11 +480,51 @@ public final class StatusServer implements AutoCloseable {
         connection.send(response.toByteArray());
     }
 
-    private static void sendDisconnect(ClientConnection connection, int packetId, String reason)
-            throws IOException {
-        ByteArrayOutputStream disconnect = packet(packetId);
+    private static void sendLoginDisconnect(ClientConnection connection, String reason) throws IOException {
+        ByteArrayOutputStream disconnect = packet(0x00);
         GameData.writeString(disconnect, "{\"text\":\"" + escapeJson(reason) + "\"}");
         connection.send(disconnect.toByteArray());
+    }
+
+    private static void sendPlayDisconnect(ClientConnection connection, String reason) throws IOException {
+        ByteArrayOutputStream disconnect = packet(0x21);
+        disconnect.write(NbtCodec.writeAnonymous(Map.of("text", reason)));
+        connection.send(disconnect.toByteArray());
+    }
+
+    private static void writeGameProfile(ByteArrayOutputStream output, GameProfile profile) throws IOException {
+        writeUuid(output, profile.id());
+        writeProtocolString(output, profile.name(), 16);
+        List<GameProfile.Property> properties = profile.properties();
+        if (properties.size() > 16) {
+            throw new IOException("Too many profile properties");
+        }
+        PacketCodec.writeVarInt(output, properties.size());
+        for (GameProfile.Property property : properties) {
+            writeProtocolString(output, property.name(), 64);
+            writeProtocolString(output, property.value(), 32_767);
+            if (property.signature() == null) {
+                output.write(0);
+            } else {
+                output.write(1);
+                writeProtocolString(output, property.signature(), 1024);
+            }
+        }
+    }
+
+    private static void writeByteArray(ByteArrayOutputStream output, byte[] bytes) throws IOException {
+        PacketCodec.writeVarInt(output, bytes.length);
+        output.write(bytes);
+    }
+
+    private static byte[] readByteArray(DataInputStream input, int maxBytes) throws IOException {
+        int length = PacketCodec.readVarInt(input);
+        if (length < 0 || length > maxBytes || length > input.available()) {
+            throw new IOException("Invalid byte array length: " + length);
+        }
+        byte[] bytes = new byte[length];
+        input.readFully(bytes);
+        return bytes;
     }
 
     private static ByteArrayOutputStream packet(int packetId) throws IOException {
@@ -325,6 +545,16 @@ public final class StatusServer implements AutoCloseable {
         data.writeLong(uuid.getLeastSignificantBits());
     }
 
+    private static void writeProtocolString(ByteArrayOutputStream output, String value, int maxBytes)
+            throws IOException {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > maxBytes) {
+            throw new IOException("Protocol string is too long");
+        }
+        PacketCodec.writeVarInt(output, bytes.length);
+        output.write(bytes);
+    }
+
     private static String readString(DataInputStream input, int maxBytes) throws IOException {
         int length = PacketCodec.readVarInt(input);
         if (length < 0 || length > maxBytes || length > input.available()) {
@@ -340,6 +570,25 @@ public final class StatusServer implements AutoCloseable {
                     .toString();
         } catch (CharacterCodingException exception) {
             throw new IOException("Malformed UTF-8 in protocol string", exception);
+        }
+    }
+
+    private static String printable(String value) {
+        StringBuilder safe = new StringBuilder(value.length());
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            safe.append(character < 0x20 || character == 0x7F ? '?' : character);
+        }
+        return safe.toString();
+    }
+
+    private static final class SessionTrace {
+        private final String remote;
+        private String username = "unknown";
+        private String stage = "login";
+
+        private SessionTrace(Socket socket) {
+            this.remote = String.valueOf(socket.getRemoteSocketAddress());
         }
     }
 

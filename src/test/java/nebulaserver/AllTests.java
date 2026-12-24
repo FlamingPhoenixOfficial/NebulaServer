@@ -1,10 +1,15 @@
 package nebulaserver;
 
+import nebulaserver.bootstrap.DataProvisionerTest;
+import nebulaserver.bootstrap.EulaTest;
 import nebulaserver.bootstrap.FirstRunSetupTest;
 import nebulaserver.bootstrap.ServerConfigTest;
 import nebulaserver.network.GameDataTest;
 import nebulaserver.network.OfflineLoginTest;
+import nebulaserver.network.OnlineLoginTest;
 import nebulaserver.network.PacketFramingTest;
+import nebulaserver.network.PacketLayoutTest;
+import nebulaserver.network.StartupFailureLoggingTest;
 import nebulaserver.network.VarNumbersTest;
 
 public final class AllTests {
@@ -14,11 +19,16 @@ public final class AllTests {
     public static void main(String[] args) throws Exception {
         VarNumbersTest.run();
         PacketFramingTest.run();
+        EulaTest.run();
         FirstRunSetupTest.run();
         ServerConfigTest.run();
         DataFormatTest.run();
         GameDataTest.run();
+        DataProvisionerTest.run();
         OfflineLoginTest.run();
+        OnlineLoginTest.run();
+        PacketLayoutTest.run();
+        StartupFailureLoggingTest.run();
         System.out.println("All tests passed.");
     }
 }
