@@ -36,6 +36,9 @@ public final class StatusServer implements AutoCloseable {
     static final int PROTOCOL_VERSION = 779;
     private static final byte OPTION_ENCRYPTION = 1;
     private static final byte OPTION_COMPRESSION = 2;
+    private static final String KNOWN_PACK_NAMESPACE = "minecraft";
+    private static final String KNOWN_PACK_ID = "core";
+    private static final String KNOWN_PACK_VERSION = "26.4.1";
 
     private final ServerConfig config;
     private final GameData gameData;
@@ -361,12 +364,59 @@ public final class StatusServer implements AutoCloseable {
     }
 
     private void sendConfiguration(ClientConnection connection) throws IOException {
+        ByteArrayOutputStream brand = packet(0x01);
+        GameData.writeString(brand, "minecraft:brand");
+        writeByteArray(brand, "vanilla".getBytes(StandardCharsets.UTF_8));
+        connection.send(brand.toByteArray());
+
+        ByteArrayOutputStream enabledFeatures = packet(0x0D);
+        PacketCodec.writeVarInt(enabledFeatures, 1);
+        GameData.writeString(enabledFeatures, "minecraft:vanilla");
+        connection.send(enabledFeatures.toByteArray());
+
+        ByteArrayOutputStream knownPacks = packet(0x0F);
+        PacketCodec.writeVarInt(knownPacks, 1);
+        GameData.writeString(knownPacks, KNOWN_PACK_NAMESPACE);
+        GameData.writeString(knownPacks, KNOWN_PACK_ID);
+        GameData.writeString(knownPacks, KNOWN_PACK_VERSION);
+        connection.send(knownPacks.toByteArray());
+        connection.flush();
+
+        awaitKnownPacksSelection(connection);
+
         for (byte[] registryPacket : gameData.registryPackets()) {
             connection.send(registryPacket);
         }
         connection.send(gameData.tagsPacket());
         connection.send(packet(0x03).toByteArray());
         connection.flush();
+    }
+
+    private static void awaitKnownPacksSelection(ClientConnection connection) throws IOException {
+        while (true) {
+            byte[] packet = requirePacket(connection);
+            DataInputStream input = packetInput(packet);
+            int id = PacketCodec.readVarInt(input);
+            if (id == 7) {
+                int count = PacketCodec.readVarInt(input);
+                if (count < 0 || count > 64) {
+                    throw new IOException("Invalid known pack count: " + count);
+                }
+                for (int index = 0; index < count; index++) {
+                    readString(input, 32_767);
+                    readString(input, 32_767);
+                    readString(input, 32_767);
+                }
+                if (input.available() != 0) {
+                    throw new IOException("Select known packs packet has unexpected trailing data");
+                }
+                return;
+            }
+            if (id < 0 || id > 9) {
+                throw new IOException("Unknown configuration packet ID: " + id);
+            }
+            LOGGER.fine(() -> "Ignored configuration packet ID " + id + " while waiting for known packs");
+        }
     }
 
     private static void awaitConfigurationAcknowledgement(ClientConnection connection) throws IOException {
@@ -392,8 +442,10 @@ public final class StatusServer implements AutoCloseable {
         ByteArrayOutputStream login = packet(0x33);
         new DataOutputStream(login).writeInt(entityId);
         login.write(0);
-        PacketCodec.writeVarInt(login, 1);
+        PacketCodec.writeVarInt(login, 3);
         GameData.writeString(login, "minecraft:overworld");
+        GameData.writeString(login, "minecraft:the_end");
+        GameData.writeString(login, "minecraft:the_nether");
         PacketCodec.writeVarInt(login, config.maxPlayers());
         PacketCodec.writeVarInt(login, config.viewDistance());
         PacketCodec.writeVarInt(login, config.viewDistance());

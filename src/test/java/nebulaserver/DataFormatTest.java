@@ -28,6 +28,10 @@ public final class DataFormatTest {
         if (!nbt.equals(NbtCodec.readAnonymous(NbtCodec.writeAnonymous(nbt)))) {
             throw new AssertionError("Anonymous NBT did not round-trip");
         }
+        Object doubles = NbtCodec.readAnonymous(NbtCodec.writeAnonymous(Json.parse("[0.0,0.1,0.0]")));
+        if (!doubles.equals(List.of(0.0, 0.1, 0.0))) {
+            throw new AssertionError("JSON decimal list was not encoded as NBT doubles");
+        }
         assertInvalidNbtList(List.of(true, 1));
         assertInvalidJsonNumbers();
     }
