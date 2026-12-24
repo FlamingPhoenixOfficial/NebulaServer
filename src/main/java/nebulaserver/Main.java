@@ -1,5 +1,7 @@
 package nebulaserver;
 
+import nebulaserver.bootstrap.DataProvisioner;
+import nebulaserver.bootstrap.Eula;
 import nebulaserver.bootstrap.FirstRunSetup;
 import nebulaserver.bootstrap.ServerConfig;
 import nebulaserver.network.GameData;
@@ -21,18 +23,29 @@ public final class Main {
 
     public static void main(String[] args) throws IOException {
         Path root = Path.of(".").toAbsolutePath().normalize();
+        if (!Eula.requireAccepted(root)) {
+            System.out.println("NebulaServer cannot start until you accept the Minecraft EULA.");
+            System.out.println("Open eula.txt in this folder, set eula=true, and save it.");
+            System.out.println("Read the EULA at https://aka.ms/MinecraftEULA");
+            System.out.println("Then run NebulaServer again.");
+            return;
+        }
         FirstRunSetup.initialize(root);
         configureLogging(root.resolve("logs/latest.log"));
 
         ServerConfig config = ServerConfig.load(root.resolve("server.properties"));
-        if (config.onlineMode()) {
-            throw new IOException("online-mode=true is not supported until milestone 3");
-        }
         Path dataDirectory = root.resolve("data");
-        String missingData = GameData.missingFiles(dataDirectory);
-        GameData gameData = missingData == null ? GameData.load(dataDirectory) : null;
-        if (missingData != null) {
-            LOGGER.warning(missingData);
+        GameData gameData = loadGameData(dataDirectory);
+        if (gameData == null) {
+            LOGGER.info("Game data is missing or unreadable. Preparing it automatically.");
+            try {
+                DataProvisioner.provision(root, LOGGER);
+                gameData = GameData.load(dataDirectory);
+            } catch (IOException exception) {
+                LOGGER.log(Level.WARNING, "Could not prepare game data automatically: " + exception.getMessage()
+                        + ". Players cannot log in until the data is available. "
+                        + "Check the internet connection and restart the server.", exception);
+            }
         }
         StatusServer server = new StatusServer(config, gameData);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -45,6 +58,18 @@ public final class Main {
 
         LOGGER.info("Starting NebulaServer for Minecraft 26.4.1");
         server.run();
+    }
+
+    private static GameData loadGameData(Path dataDirectory) {
+        if (GameData.missingFiles(dataDirectory) != null) {
+            return null;
+        }
+        try {
+            return GameData.load(dataDirectory);
+        } catch (IOException exception) {
+            LOGGER.log(Level.WARNING, "Existing game data could not be loaded: " + exception.getMessage());
+            return null;
+        }
     }
 
     private static void configureLogging(Path logFile) throws IOException {
