@@ -62,6 +62,20 @@ public final class NbtCodec {
             case STRING -> writeNbtString(output, (String) value);
             case LIST -> writeList(output, (List<?>) value);
             case COMPOUND -> writeCompound(output, (Map<?, ?>) value);
+            case INT_ARRAY -> {
+                int[] values = (int[]) value;
+                output.writeInt(values.length);
+                for (int element : values) {
+                    output.writeInt(element);
+                }
+            }
+            case LONG_ARRAY -> {
+                long[] values = (long[]) value;
+                output.writeInt(values.length);
+                for (long element : values) {
+                    output.writeLong(element);
+                }
+            }
             default -> throw new IOException("Unsupported NBT tag type: " + type);
         }
     }
@@ -117,6 +131,12 @@ public final class NbtCodec {
         }
         if (value instanceof List<?>) {
             return LIST;
+        }
+        if (value instanceof int[]) {
+            return INT_ARRAY;
+        }
+        if (value instanceof long[]) {
+            return LONG_ARRAY;
         }
         if (value instanceof String) {
             return STRING;
@@ -234,20 +254,20 @@ public final class NbtCodec {
         return values;
     }
 
-    private static List<Integer> readIntArray(DataInputStream input) throws IOException {
+    private static int[] readIntArray(DataInputStream input) throws IOException {
         int length = readCollectionLength(input);
-        List<Integer> values = new ArrayList<>(length);
+        int[] values = new int[length];
         for (int index = 0; index < length; index++) {
-            values.add(input.readInt());
+            values[index] = input.readInt();
         }
         return values;
     }
 
-    private static List<Long> readLongArray(DataInputStream input) throws IOException {
+    private static long[] readLongArray(DataInputStream input) throws IOException {
         int length = readCollectionLength(input);
-        List<Long> values = new ArrayList<>(length);
+        long[] values = new long[length];
         for (int index = 0; index < length; index++) {
-            values.add(input.readLong());
+            values[index] = input.readLong();
         }
         return values;
     }
