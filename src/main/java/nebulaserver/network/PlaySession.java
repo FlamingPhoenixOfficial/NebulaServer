@@ -6,6 +6,8 @@ import nebulaserver.world.FlatWorld;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -16,6 +18,7 @@ import java.util.Set;
  */
 final class PlaySession {
     private static final int SERVERBOUND_ACCEPT_TELEPORTATION = 0x00;
+    private static final int SERVERBOUND_CHAT = 0x09;
     private static final int SERVERBOUND_CHUNK_BATCH_RECEIVED = 0x0B;
     private static final int SERVERBOUND_KEEP_ALIVE = 0x1C;
     private static final int SERVERBOUND_MOVE_PLAYER_POS = 0x1E;
@@ -36,6 +39,8 @@ final class PlaySession {
     private final GameData gameData;
     private final FlatWorld world;
     private final int viewDistance;
+    private final int entityId;
+    private final GameProfile profile;
     private final Set<Long> loadedChunks = new HashSet<>();
     private int centerChunkX = Integer.MIN_VALUE;
     private int centerChunkZ = Integer.MIN_VALUE;
@@ -44,14 +49,33 @@ final class PlaySession {
     private double z = 0.5;
     private float yaw;
     private float pitch;
+    private boolean onGround = true;
 
     PlaySession(StatusServer server, ClientConnection connection, GameData gameData,
-                ServerConfig config, FlatWorld world) {
+                ServerConfig config, FlatWorld world, int entityId, GameProfile profile) {
         this.server = server;
         this.connection = connection;
         this.gameData = gameData;
         this.world = world;
         this.viewDistance = config.viewDistance();
+        this.entityId = entityId;
+        this.profile = profile;
+    }
+
+    int entityId() {
+        return entityId;
+    }
+
+    GameProfile profile() {
+        return profile;
+    }
+
+    synchronized PlayerSnapshot snapshot() {
+        return new PlayerSnapshot(x, y, z, yaw, pitch, onGround);
+    }
+
+    synchronized void sendPacket(byte[] packet) throws IOException {
+        connection.send(packet);
     }
 
     synchronized void sendInitialChunks() throws IOException {
@@ -94,6 +118,7 @@ final class PlaySession {
                     }
                     requireEmpty(input, "Accept Teleportation");
                 }
+                case SERVERBOUND_CHAT -> handleChat(input);
                 case SERVERBOUND_CHUNK_BATCH_RECEIVED -> {
                     if (input.available() != Float.BYTES) {
                         throw new IOException("Invalid chunk batch received packet");
@@ -130,10 +155,15 @@ final class PlaySession {
         double newX = input.readDouble();
         double newY = input.readDouble();
         double newZ = input.readDouble();
-        input.readUnsignedByte(); // flags: on-ground and horizontal collision
+        int flags = input.readUnsignedByte();
         validatePosition(newX, newY, newZ);
         requireEmpty(input, "Move Player Position");
+        double oldX = x;
+        double oldY = y;
+        double oldZ = z;
+        onGround = (flags & 1) != 0;
         movePlayer(newX, newY, newZ);
+        broadcastPositionMove(oldX, oldY, oldZ, newX, newY, newZ, false);
     }
 
     private void handleMovePlayerPosRot(DataInputStream input) throws IOException {
@@ -145,13 +175,18 @@ final class PlaySession {
         double newZ = input.readDouble();
         float newYaw = input.readFloat();
         float newPitch = input.readFloat();
-        input.readUnsignedByte();
+        int flags = input.readUnsignedByte();
         validatePosition(newX, newY, newZ);
         validateRotation(newYaw, newPitch);
         requireEmpty(input, "Move Player Position and Rotation");
+        double oldX = x;
+        double oldY = y;
+        double oldZ = z;
         yaw = newYaw;
         pitch = newPitch;
+        onGround = (flags & 1) != 0;
         movePlayer(newX, newY, newZ);
+        broadcastPositionMove(oldX, oldY, oldZ, newX, newY, newZ, true);
     }
 
     private void handleMovePlayerRot(DataInputStream input) throws IOException {
@@ -160,19 +195,64 @@ final class PlaySession {
         }
         float newYaw = input.readFloat();
         float newPitch = input.readFloat();
-        input.readUnsignedByte();
+        int flags = input.readUnsignedByte();
         validateRotation(newYaw, newPitch);
         requireEmpty(input, "Move Player Rotation");
         yaw = newYaw;
         pitch = newPitch;
+        onGround = (flags & 1) != 0;
+        server.broadcastEntityMove(this,
+                PlayPackets.moveEntityRot(entityId, yaw, pitch, onGround),
+                PlayPackets.rotateHead(entityId, yaw));
     }
 
     private void handleMovePlayerStatus(DataInputStream input) throws IOException {
         if (input.available() != 1) {
             throw new IOException("Invalid move player status packet");
         }
-        input.readUnsignedByte();
+        onGround = (input.readUnsignedByte() & 1) != 0;
         requireEmpty(input, "Move Player Status");
+    }
+
+    private void handleChat(DataInputStream input) throws IOException {
+        String message = readChatMessage(input);
+        input.readLong(); // timestamp
+        input.readLong(); // salt
+        if (input.readBoolean()) {
+            input.skipNBytes(256); // signed message signature
+        }
+        int lastSeenOffset = PacketCodec.readVarInt(input);
+        if (lastSeenOffset < 0) {
+            throw new IOException("Invalid last-seen message offset: " + lastSeenOffset);
+        }
+        input.skipNBytes(3); // 20-bit acknowledged message bitset
+        input.skipNBytes(1); // checksum
+        requireEmpty(input, "Chat");
+        if (message.isEmpty()) {
+            throw new IOException("Chat message must not be empty");
+        }
+        server.broadcastChat("<" + profile.name() + "> " + message);
+    }
+
+    private void broadcastPositionMove(double oldX, double oldY, double oldZ, double newX, double newY,
+                                       double newZ, boolean includeRotation) throws IOException {
+        double dx = newX - oldX;
+        double dy = newY - oldY;
+        double dz = newZ - oldZ;
+        if (PlayPackets.canEncodeMoveDelta(dx, dy, dz)) {
+            byte[] packet = includeRotation
+                    ? PlayPackets.moveEntityPosRot(entityId, dx, dy, dz, yaw, pitch, onGround)
+                    : PlayPackets.moveEntityPos(entityId, dx, dy, dz, onGround);
+            if (includeRotation) {
+                server.broadcastEntityMove(this, packet, PlayPackets.rotateHead(entityId, yaw));
+            } else {
+                server.broadcastEntityMove(this, packet);
+            }
+        } else {
+            server.broadcastEntityMove(this,
+                    PlayPackets.teleportEntity(entityId, newX, newY, newZ, yaw, pitch, onGround),
+                    PlayPackets.rotateHead(entityId, yaw));
+        }
     }
 
     private void handlePlayerAction(DataInputStream input) throws IOException {
@@ -242,6 +322,30 @@ final class PlaySession {
         int chunkX = Math.floorDiv((int) Math.floor(x), 16);
         int chunkZ = Math.floorDiv((int) Math.floor(z), 16);
         updateChunksForPosition(chunkX, chunkZ);
+    }
+
+    private static String readChatMessage(DataInputStream input) throws IOException {
+        int length = PacketCodec.readVarInt(input);
+        if (length < 0 || length > 1024 || length > input.available()) {
+            throw new IOException("Invalid chat message length: " + length);
+        }
+        byte[] bytes = new byte[length];
+        input.readFully(bytes);
+        String message = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString();
+        if (message.codePointCount(0, message.length()) > 256) {
+            throw new IOException("Chat message is too long");
+        }
+        for (int index = 0; index < message.length(); index++) {
+            char character = message.charAt(index);
+            if (character < 0x20 || character == 0x7F) {
+                throw new IOException("Chat message contains a control character");
+            }
+        }
+        return message;
     }
 
     private synchronized void updateChunksForPosition(int chunkX, int chunkZ) throws IOException {
@@ -330,6 +434,9 @@ final class PlaySession {
         if (input.available() != 0) {
             throw new IOException(packet + " has unexpected trailing data");
         }
+    }
+
+    record PlayerSnapshot(double x, double y, double z, float yaw, float pitch, boolean onGround) {
     }
 
     private record ChunkPosition(int x, int z) {
