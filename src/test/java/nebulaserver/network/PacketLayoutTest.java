@@ -125,6 +125,33 @@ public final class PacketLayoutTest {
                 assertByte(gameEvent, 13, "Game Event type (level chunks load start)");
                 assertFloat(gameEvent, 0.0f, "Game Event parameter");
                 assertEmpty(gameEvent, "Game Event");
+
+                DataInputStream cacheCenter = readPacket(input, THRESHOLD);
+                assertVarInt(cacheCenter, 0x61, "Set Chunk Cache Center packet ID");
+                assertVarInt(cacheCenter, 0, "chunk cache center x");
+                assertVarInt(cacheCenter, 0, "chunk cache center z");
+                assertEmpty(cacheCenter, "Set Chunk Cache Center");
+
+                DataInputStream batchStart = readPacket(input, THRESHOLD);
+                assertVarInt(batchStart, 0x0D, "Chunk Batch Start packet ID");
+                assertEmpty(batchStart, "Chunk Batch Start");
+
+                java.util.Set<Long> chunkCoordinates = new java.util.HashSet<>();
+                for (int index = 0; index < 9; index++) {
+                    DataInputStream chunk = readPacket(input, THRESHOLD);
+                    assertVarInt(chunk, 0x2F, "Level Chunk With Light packet ID");
+                    int chunkX = chunk.readInt();
+                    int chunkZ = chunk.readInt();
+                    chunkCoordinates.add(((long) chunkX << 32) ^ (chunkZ & 0xFFFFFFFFL));
+                }
+                if (chunkCoordinates.size() != 9 || !chunkCoordinates.contains(0L)) {
+                    throw new AssertionError("Spawn chunks did not cover the 3x3 area around (0, 0)");
+                }
+
+                DataInputStream batchFinished = readPacket(input, THRESHOLD);
+                assertVarInt(batchFinished, 0x0C, "Chunk Batch Finished packet ID");
+                assertVarInt(batchFinished, 9, "Chunk Batch Finished size");
+                assertEmpty(batchFinished, "Chunk Batch Finished");
             }
             if (running.error().get() != null) {
                 throw running.error().get();
