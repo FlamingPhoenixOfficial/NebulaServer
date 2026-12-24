@@ -19,59 +19,59 @@ import java.util.TreeMap;
 
 public final class GameData {
     private static final List<String> SYNCHRONIZED_REGISTRIES = List.of(
-            "minecraft:banner_pattern",
-            "minecraft:block_transformer",
-            "minecraft:chat_type",
-            "minecraft:damage_type",
-            "minecraft:dialog",
-            "minecraft:dimension_type",
-            "minecraft:enchantment",
-            "minecraft:instrument",
-            "minecraft:jukebox_song",
-            "minecraft:painting_variant",
-            "minecraft:sulfur_cube_archetype",
-            "minecraft:test_environment",
-            "minecraft:test_instance",
-            "minecraft:timeline",
-            "minecraft:trim_material",
-            "minecraft:trim_pattern",
-            "minecraft:world_clock",
             "minecraft:worldgen/biome",
-            "minecraft:cat_variant",
-            "minecraft:cat_sound_variant",
-            "minecraft:chicken_variant",
-            "minecraft:chicken_sound_variant",
-            "minecraft:cow_variant",
-            "minecraft:cow_sound_variant",
-            "minecraft:frog_variant",
-            "minecraft:pig_variant",
-            "minecraft:pig_sound_variant",
+            "minecraft:chat_type",
+            "minecraft:trim_pattern",
+            "minecraft:trim_material",
             "minecraft:wolf_variant",
             "minecraft:wolf_sound_variant",
-            "minecraft:zombie_nautilus_variant"
+            "minecraft:pig_variant",
+            "minecraft:pig_sound_variant",
+            "minecraft:frog_variant",
+            "minecraft:cat_variant",
+            "minecraft:cat_sound_variant",
+            "minecraft:cow_variant",
+            "minecraft:cow_sound_variant",
+            "minecraft:chicken_variant",
+            "minecraft:chicken_sound_variant",
+            "minecraft:zombie_nautilus_variant",
+            "minecraft:painting_variant",
+            "minecraft:sulfur_cube_archetype",
+            "minecraft:dimension_type",
+            "minecraft:damage_type",
+            "minecraft:banner_pattern",
+            "minecraft:enchantment",
+            "minecraft:jukebox_song",
+            "minecraft:instrument",
+            "minecraft:test_environment",
+            "minecraft:test_instance",
+            "minecraft:dialog",
+            "minecraft:world_clock",
+            "minecraft:timeline",
+            "minecraft:decorated_pot_pattern",
+            "minecraft:block_transformer",
+            "minecraft:worldgen/block_state_provider",
+            "minecraft:block_sound_set",
+            "minecraft:dispense_behavior"
     );
 
     private static final List<String> BUILT_IN_TAG_REGISTRIES = List.of(
-            "minecraft:attribute",
-            "minecraft:block",
-            "minecraft:block_entity_type",
-            "minecraft:consume_effect_type",
-            "minecraft:custom_stat",
-            "minecraft:data_component_type",
-            "minecraft:entity_type",
-            "minecraft:fluid",
+            "minecraft:timeline",
+            "minecraft:instrument",
+            "minecraft:painting_variant",
             "minecraft:game_event",
-            "minecraft:item",
-            "minecraft:menu",
-            "minecraft:mob_effect",
-            "minecraft:particle_type",
             "minecraft:potion",
-            "minecraft:recipe_book_category",
-            "minecraft:recipe_display",
-            "minecraft:slot_display",
-            "minecraft:sound_event",
-            "minecraft:stat_type",
-            "minecraft:villager_type"
+            "minecraft:block",
+            "minecraft:enchantment",
+            "minecraft:block_sound_set",
+            "minecraft:damage_type",
+            "minecraft:banner_pattern",
+            "minecraft:entity_type",
+            "minecraft:item",
+            "minecraft:worldgen/biome",
+            "minecraft:point_of_interest_type",
+            "minecraft:dialog",
+            "minecraft:fluid"
     );
 
     private final List<byte[]> registryPackets;
@@ -217,9 +217,19 @@ public final class GameData {
     private static byte[] encodeTagsPacket(Path generatedData, Map<String, Map<String, Integer>> entryIds)
             throws IOException {
         List<TagRegistry> registries = new ArrayList<>();
-        Set<String> registryNames = new HashSet<>(BUILT_IN_TAG_REGISTRIES);
-        registryNames.addAll(SYNCHRONIZED_REGISTRIES);
-        for (String registry : registryNames.stream().sorted().toList()) {
+        Set<String> seenRegistries = new HashSet<>();
+        List<String> registryNames = new ArrayList<>();
+        for (String registry : BUILT_IN_TAG_REGISTRIES) {
+            if (seenRegistries.add(registry)) {
+                registryNames.add(registry);
+            }
+        }
+        for (String registry : SYNCHRONIZED_REGISTRIES) {
+            if (seenRegistries.add(registry)) {
+                registryNames.add(registry);
+            }
+        }
+        for (String registry : registryNames) {
             List<Tag> tags = readTags(generatedData, registry, entryIds);
             if (!tags.isEmpty()) {
                 registries.add(new TagRegistry(registry, tags));

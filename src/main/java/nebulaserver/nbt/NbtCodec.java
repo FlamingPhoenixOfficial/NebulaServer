@@ -126,16 +126,15 @@ public final class NbtCodec {
         }
         if (value instanceof Number number) {
             if (number instanceof BigDecimal decimal) {
-                BigDecimal normalized = decimal.stripTrailingZeros();
-                if (normalized.scale() > 0) {
+                if (decimal.scale() > 0) {
                     return DOUBLE;
                 }
                 try {
-                    normalized.intValueExact();
+                    decimal.intValueExact();
                     return INT;
                 } catch (ArithmeticException ignored) {
                     try {
-                        normalized.longValueExact();
+                        decimal.longValueExact();
                         return LONG;
                     } catch (ArithmeticException ignoredAgain) {
                         return DOUBLE;

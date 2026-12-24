@@ -67,15 +67,17 @@ public final class PacketLayoutTest {
                 assertEmpty(loginFinished, "Login Finished");
 
                 PacketCodec.writePacket(output, LoginTestSupport.packet(3).toByteArray());
-                readConfigurationUntilFinish(input);
+                readConfigurationUntilFinish(input, output);
                 PacketCodec.writePacket(output, LoginTestSupport.packet(3).toByteArray(), THRESHOLD);
 
                 DataInputStream playLogin = readPacket(input, THRESHOLD);
                 assertVarInt(playLogin, 0x33, "Play Login packet ID");
                 assertInt(playLogin, 1, "Play Login player id");
                 assertBoolean(playLogin, false, "Play Login hardcore");
-                assertVarInt(playLogin, 1, "Play Login level count");
-                assertString(playLogin, "minecraft:overworld", "Play Login level");
+                assertVarInt(playLogin, 3, "Play Login level count");
+                assertString(playLogin, "minecraft:overworld", "Play Login level 1");
+                assertString(playLogin, "minecraft:the_end", "Play Login level 2");
+                assertString(playLogin, "minecraft:the_nether", "Play Login level 3");
                 assertVarInt(playLogin, 20, "Play Login max players");
                 assertVarInt(playLogin, 8, "Play Login chunk radius");
                 assertVarInt(playLogin, 8, "Play Login simulation distance");
@@ -222,10 +224,47 @@ public final class PacketLayoutTest {
         }
     }
 
-    private static void readConfigurationUntilFinish(InputStream input) throws IOException {
+    private static void readConfigurationUntilFinish(InputStream input, OutputStream output) throws IOException {
+        int prelude = 0;
         while (true) {
             DataInputStream configuration = readPacket(input, THRESHOLD);
-            if (PacketCodec.readVarInt(configuration) == 0x03) {
+            int id = PacketCodec.readVarInt(configuration);
+            if (prelude < 3) {
+                int expectedId = switch (prelude) {
+                    case 0 -> 0x01;
+                    case 1 -> 0x0D;
+                    default -> 0x0F;
+                };
+                if (id != expectedId) {
+                    throw new AssertionError("Configuration prelude packet " + prelude + " expected 0x"
+                            + Integer.toHexString(expectedId) + " but was 0x" + Integer.toHexString(id));
+                }
+                if (prelude == 0) {
+                    assertString(configuration, "minecraft:brand", "Brand payload channel");
+                    byte[] brand = LoginTestSupport.readByteArray(configuration, 256);
+                    if (!"vanilla".equals(new String(brand, java.nio.charset.StandardCharsets.UTF_8))) {
+                        throw new AssertionError("Unexpected brand payload");
+                    }
+                } else if (prelude == 1) {
+                    assertVarInt(configuration, 1, "Enabled feature count");
+                    assertString(configuration, "minecraft:vanilla", "Enabled feature");
+                } else {
+                    assertVarInt(configuration, 1, "Known pack count");
+                    assertString(configuration, "minecraft", "Known pack namespace");
+                    assertString(configuration, "core", "Known pack id");
+                    assertString(configuration, "26.4.1", "Known pack version");
+                }
+                assertEmpty(configuration, "Configuration prelude packet");
+                prelude++;
+                if (id == 0x0F) {
+                    var selection = LoginTestSupport.packet(7);
+                    PacketCodec.writeVarInt(selection, 0);
+                    PacketCodec.writePacket(output, selection.toByteArray(), THRESHOLD);
+                }
+            } else if (id == 0x03) {
+                if (prelude != 3) {
+                    throw new AssertionError("Configuration prelude was incomplete");
+                }
                 return;
             }
         }

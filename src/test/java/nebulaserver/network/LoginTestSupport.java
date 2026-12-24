@@ -122,7 +122,11 @@ final class LoginTestSupport {
         while (true) {
             DataInputStream configuration = packetInput(PacketCodec.readPacket(input, threshold));
             int id = PacketCodec.readVarInt(configuration);
-            if (id == 0x07) {
+            if (id == 0x0F) {
+                ByteArrayOutputStream selection = packet(7);
+                PacketCodec.writeVarInt(selection, 0);
+                PacketCodec.writePacket(output, selection.toByteArray(), threshold);
+            } else if (id == 0x07) {
                 registryCount++;
             } else if (id == 0x0e) {
                 gotTags = true;
